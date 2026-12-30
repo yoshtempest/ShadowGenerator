@@ -1,0 +1,255 @@
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(8, 8, 12, 0.78);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+
+.inner {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  min-height: 74px;
+  padding: 12px 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.logo {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: #1b1305;
+  border-radius: 12px;
+  background: linear-gradient(140deg, #ffd98a 0%, #f5b53f 48%, #d68916 100%);
+  box-shadow:
+    0 8px 24px rgba(245, 181, 63, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.brandText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.name {
+  font-size: 1.12rem;
+  font-weight: 760;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.tagline {
+  margin-top: 3px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.queueChip {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 181, 63, 0.3);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 0.74rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.statusButton {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 12px 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(20, 20, 29, 0.82);
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    transform 160ms ease;
+}
+
+.statusButton:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.statusButton:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.statusButton:disabled {
+  cursor: progress;
+}
+
+.statusButton[data-tone='online'] {
+  border-color: rgba(78, 203, 141, 0.28);
+}
+
+.statusButton[data-tone='danger'] {
+  border-color: rgba(239, 91, 91, 0.35);
+  background: rgba(239, 91, 91, 0.08);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.statusButton[data-tone='online'] .dot {
+  background: var(--success);
+  box-shadow: 0 0 0 4px rgba(78, 203, 141, 0.14);
+  animation: pulse 2.4s ease-in-out infinite;
+}
+
+.statusButton[data-tone='danger'] .dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 4px rgba(239, 91, 91, 0.14);
+}
+
+.statusButton[data-tone='pending'] .dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px rgba(245, 181, 63, 0.14);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.statusText {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  line-height: 1.15;
+  text-align: left;
+}
+
+.statusLabel {
+  font-size: 0.8rem;
+  font-weight: 680;
+  white-space: nowrap;
+}
+
+.statusDetail {
+  max-width: 230px;
+  margin-top: 2px;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.refreshIcon {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.spinning {
+  flex: none;
+  color: var(--accent);
+  animation: spin 900ms linear infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 720px) {
+  .inner {
+    padding: 10px 16px;
+    min-height: 64px;
+    gap: 10px;
+  }
+
+  .logo {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+
+  .name {
+    font-size: 1rem;
+  }
+
+  .tagline {
+    display: none;
+  }
+
+  .statusDetail {
+    display: none;
+  }
+
+  .statusButton {
+    padding: 7px 10px;
+    gap: 8px;
+  }
+
+  .statusLabel {
+    font-size: 0.76rem;
+  }
+
+  .queueChip {
+    display: none;
+  }
+}
+
+@media (max-width: 420px) {
+  .statusText {
+    display: none;
+  }
+
+  .statusButton {
+    padding: 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot,
+  .spinning {
+    animation: none;
+  }
+}

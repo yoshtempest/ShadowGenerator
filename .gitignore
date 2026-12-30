@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+backend/.venv/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Ambiente local
+.env
+.env.local
+.run/
+logs/
+*.log
+
+# Dados gerados pelo usuário (banco, imagens e miniaturas)
+data/
+
+# ComfyUI, ambiente do motor e checkpoints baixados
+engine/
+
+# Editores / SO
+.vscode/
+.idea/
+.DS_Store

@@ -1,0 +1,412 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Composer } from './components/Composer/Composer';
+import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
+import { EngineBanner } from './components/EngineBanner/EngineBanner';
+import { Gallery } from './components/Gallery/Gallery';
+import { Header } from './components/Header/Header';
+import { Lightbox } from './components/Lightbox/Lightbox';
+import { Toasts } from './components/Toasts/Toasts';
+import { Viewer } from './components/Viewer/Viewer';
+import { useStudio } from './hooks/useStudio';
+import { EXAMPLE_PROMPT } from './lib/constants';
+import { applyImageToForm, loadForm, saveForm, type ComposerForm } from './lib/form';
+import { truncate } from './lib/format';
+import type { GenerationOut, GenerationRequest, ImageOut } from './types';
+import styles from './App.module.css';
+
+type ConfirmState =
+  | { kind: 'delete-image'; image: ImageOut }
+  | { kind: 'delete-generation'; generation: GenerationOut }
+  | { kind: 'cancel-generation'; generation: GenerationOut };
+
+interface ConfirmContent {
+  title: string;
+  message: ReactNode;
+  confirmLabel: string;
+  cancelLabel: string;
+  tone: 'danger' | 'primary';
+}
+
+const NARROW_QUERY = '(max-width: 1080px)';
+
+function scrollBehavior(): ScrollBehavior {
+  if (typeof window === 'undefined' || !window.matchMedia) return 'auto';
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+}
+
+export default function App() {
+  const {
+    state,
+    toasts,
+    dismissToast,
+    notify,
+    loadErrors,
+    healthChecking,
+    submitting,
+    cancelling,
+    cancellingId,
+    loadingMoreImages,
+    loadingMoreGenerations,
+    refreshAll,
+    refreshHealth,
+    refreshModels,
+    loadMoreImages,
+    loadMoreGenerations,
+    submitGeneration,
+    cancelGeneration,
+    deleteImageById,
+    deleteGenerationById,
+    selectImage,
+    openLightbox,
+  } = useStudio();
+
+  const [form, setForm] = useState<ComposerForm>(() => loadForm());
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  const [confirmLoading, setConfirmLoading] = useState(false);
+  const viewerRef = useRef<HTMLDivElement>(null);
+
+  // ---------------------------------------------------------------- formulário
+  const updateForm = useCallback((patch: Partial<ComposerForm>) => {
+    setForm((current) => ({ ...current, ...patch }));
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => saveForm(form), 300);
+    return () => window.clearTimeout(timer);
+  }, [form]);
+
+  // Garante que o modelo selecionado exista entre os suportados após carregar/atualizar a lista.
+  useEffect(() => {
+    if (!state.modelsLoaded) return;
+    const supported = state.models.filter((model) => model.supported);
+    if (supported.length === 0) return;
+    setForm((current) => {
+      if (supported.some((model) => model.name === current.model)) return current;
+      const fallback =
+        supported.find((model) => model.name === state.defaultModel)?.name ??
+        supported[0]?.name ??
+        '';
+      if (current.model === fallback) return current;
+      return { ...current, model: fallback };
+    });
+  }, [state.modelsLoaded, state.models, state.defaultModel]);
+
+  // ---------------------------------------------------------------- rolagem
+  const scrollToComposer = useCallback((focusPrompt = false) => {
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
+    if (focusPrompt) {
+      window.setTimeout(() => {
+        const field = document.getElementById('prompt');
+        if (field instanceof HTMLTextAreaElement) field.focus({ preventScroll: true });
+      }, 260);
+    }
+  }, []);
+
+  const revealViewerOnNarrowScreen = useCallback(() => {
+    if (window.matchMedia(NARROW_QUERY).matches) {
+      viewerRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+    }
+  }, []);
+
+  // ---------------------------------------------------------------- ações
+  const handleRefreshStatus = useCallback(() => {
+    void (async () => {
+      const ok = await refreshHealth();
+      if (ok) {
+        void refreshModels();
+      } else {
+        await refreshAll();
+      }
+    })();
+  }, [refreshAll, refreshHealth, refreshModels]);
+
+  const handleGenerate = useCallback(
+    async (payload: GenerationRequest): Promise<GenerationOut | null> => {
+      const generation = await submitGeneration(payload);
+      if (generation) revealViewerOnNarrowScreen();
+      return generation;
+    },
+    [revealViewerOnNarrowScreen, submitGeneration],
+  );
+
+  const handleUseExample = useCallback(() => {
+    updateForm({ prompt: EXAMPLE_PROMPT });
+    scrollToComposer(true);
+  }, [scrollToComposer, updateForm]);
+
+  const handleSelectImage = useCallback(
+    (image: ImageOut) => {
+      selectImage(image);
+      revealViewerOnNarrowScreen();
+    },
+    [revealViewerOnNarrowScreen, selectImage],
+  );
+
+  const handleReuse = useCallback(
+    (image: ImageOut) => {
+      openLightbox(null);
+      setForm((current) => {
+        const next = applyImageToForm(current, image);
+        const usable = state.models.some(
+          (model) => model.supported && model.name === image.model,
+        );
+        if (!usable) {
+          next.model =
+            state.models.find(
+              (model) => model.supported && model.name === state.defaultModel,
+            )?.name ??
+            state.models.find((model) => model.supported)?.name ??
+            current.model;
+        }
+        return next;
+      });
+      notify(
+        'info',
+        'Parâmetros carregados',
+        'O formulário foi preenchido com os dados desta imagem.',
+      );
+      scrollToComposer(false);
+    },
+    [notify, openLightbox, scrollToComposer, state.defaultModel, state.models],
+  );
+
+  const requestDeleteImage = useCallback((image: ImageOut) => {
+    setConfirm({ kind: 'delete-image', image });
+  }, []);
+
+  const requestDeleteGeneration = useCallback((generation: GenerationOut) => {
+    setConfirm({ kind: 'delete-generation', generation });
+  }, []);
+
+  const requestCancelGeneration = useCallback((generation: GenerationOut) => {
+    setConfirm({ kind: 'cancel-generation', generation });
+  }, []);
+
+  const handleConfirm = useCallback(async () => {
+    if (!confirm || confirmLoading) return;
+    setConfirmLoading(true);
+    try {
+      if (confirm.kind === 'delete-image') {
+        const { image } = confirm;
+        if (state.lightboxImage?.id === image.id) openLightbox(null);
+        const ok = await deleteImageById(image.id);
+        if (ok) {
+          notify('success', 'Imagem excluída', 'Ela foi removida da galeria e do histórico.');
+        }
+      } else if (confirm.kind === 'delete-generation') {
+        const { generation } = confirm;
+        if (
+          state.lightboxImage &&
+          generation.images.some((image) => image.id === state.lightboxImage?.id)
+        ) {
+          openLightbox(null);
+        }
+        const count = generation.images.length;
+        const ok = await deleteGenerationById(generation.id);
+        if (ok) {
+          notify(
+            'success',
+            'Geração excluída',
+            count === 0
+              ? 'O registro foi removido do histórico.'
+              : count === 1
+                ? 'A geração e sua imagem foram removidas.'
+                : `A geração e suas ${count} imagens foram removidas.`,
+          );
+        }
+      } else {
+        await cancelGeneration(confirm.generation.id);
+      }
+    } finally {
+      setConfirmLoading(false);
+      setConfirm(null);
+    }
+  }, [
+    cancelGeneration,
+    confirm,
+    confirmLoading,
+    deleteGenerationById,
+    deleteImageById,
+    notify,
+    openLightbox,
+    state.lightboxImage,
+  ]);
+
+  const confirmContent = useMemo<ConfirmContent | null>(() => {
+    if (!confirm) return null;
+    if (confirm.kind === 'delete-image') {
+      return {
+        title: 'Excluir esta imagem?',
+        message: (
+          <p>
+            A imagem <strong>“{truncate(confirm.image.prompt, 90)}”</strong> será removida
+            permanentemente da galeria e do histórico. Essa ação não pode ser desfeita.
+          </p>
+        ),
+        confirmLabel: 'Excluir imagem',
+        cancelLabel: 'Manter imagem',
+        tone: 'danger',
+      };
+    }
+    if (confirm.kind === 'delete-generation') {
+      const count = confirm.generation.images.length;
+      return {
+        title:
+          count > 1
+            ? `Excluir esta geração e suas ${count} imagens?`
+            : count === 1
+              ? 'Excluir esta geração e sua imagem?'
+              : 'Excluir esta geração?',
+        message: (
+          <p>
+            O registro de <strong>“{truncate(confirm.generation.prompt, 90)}”</strong> será
+            removido do histórico
+            {count > 0
+              ? count === 1
+                ? ' junto com a imagem gerada'
+                : ` junto com as ${count} imagens geradas`
+              : ''}
+            . Essa ação não pode ser desfeita.
+          </p>
+        ),
+        confirmLabel: count > 1 ? `Excluir geração e ${count} imagens` : 'Excluir geração',
+        cancelLabel: 'Manter geração',
+        tone: 'danger',
+      };
+    }
+    return {
+      title: 'Cancelar esta geração?',
+      message: (
+        <p>
+          A geração de <strong>“{truncate(confirm.generation.prompt, 90)}”</strong> será
+          interrompida e não produzirá novas imagens. Imagens já concluídas permanecem no
+          histórico.
+        </p>
+      ),
+      confirmLabel: 'Cancelar geração',
+      cancelLabel: 'Continuar gerando',
+      tone: 'danger',
+    };
+  }, [confirm]);
+
+  const serverOnline = state.socketStatus === 'online';
+  const engineOnline = state.engine?.online === true;
+
+  return (
+    <div className={styles.app}>
+      <Header
+        engine={state.engine}
+        socketStatus={state.socketStatus}
+        queue={state.queue}
+        checking={healthChecking}
+        onRefresh={handleRefreshStatus}
+      />
+
+      <EngineBanner
+        engine={state.engine}
+        socketStatus={state.socketStatus}
+        healthError={loadErrors.health}
+        checking={healthChecking}
+        onRetry={handleRefreshStatus}
+      />
+
+      <main className={styles.main}>
+        <div className={styles.layout}>
+          <div className={styles.composerColumn}>
+            <Composer
+              form={form}
+              onChange={updateForm}
+              models={state.models}
+              defaultModel={state.defaultModel}
+              modelsLoaded={state.modelsLoaded}
+              modelsError={loadErrors.models}
+              modelsDir={state.modelsDir}
+              engineOnline={engineOnline}
+              serverOnline={serverOnline}
+              activeJob={state.activeJob}
+              submitting={submitting}
+              onGenerate={handleGenerate}
+              onRefreshModels={refreshModels}
+            />
+          </div>
+
+          <div className={styles.viewerColumn} ref={viewerRef} id="viewer-panel">
+            <Viewer
+              activeJob={state.activeJob}
+              selectedImage={state.selectedImage}
+              cancelling={cancelling}
+              onCancel={() => {
+                if (state.activeJob) requestCancelGeneration(state.activeJob);
+              }}
+              onReuse={handleReuse}
+              onDelete={requestDeleteImage}
+              onOpenLightbox={openLightbox}
+              onUseExample={handleUseExample}
+            />
+          </div>
+        </div>
+
+        <Gallery
+          images={state.images}
+          imagesTotal={state.imagesTotal}
+          imagesLoaded={state.imagesLoaded}
+          imagesError={loadErrors.images}
+          loadingMoreImages={loadingMoreImages}
+          onLoadMoreImages={() => void loadMoreImages()}
+          onRetryImages={() => {
+            void refreshAll();
+          }}
+          selectedImageId={state.selectedImage?.id ?? null}
+          onSelectImage={handleSelectImage}
+          onOpenLightbox={openLightbox}
+          onDeleteImage={requestDeleteImage}
+          generations={state.generations}
+          generationsTotal={state.generationsTotal}
+          generationsLoaded={state.generationsLoaded}
+          generationsError={loadErrors.generations}
+          loadingMoreGenerations={loadingMoreGenerations}
+          onLoadMoreGenerations={() => void loadMoreGenerations()}
+          onRetryGenerations={() => {
+            void refreshAll();
+          }}
+          activeJobId={state.activeJob?.id ?? null}
+          cancellingId={cancellingId}
+          onCancelGeneration={requestCancelGeneration}
+          onDeleteGeneration={requestDeleteGeneration}
+          onReuseGeneration={handleReuse}
+          onCreateFirst={() => scrollToComposer(true)}
+        />
+      </main>
+
+      <footer className={styles.footer}>
+        <span>ShadowGenerator · Estúdio local de imagens com ComfyUI e Stable Diffusion 1.5</span>
+        <span>Seus prompts, imagens e configurações ficam somente neste computador.</span>
+      </footer>
+
+      <Lightbox
+        image={state.lightboxImage}
+        images={state.images}
+        onClose={() => openLightbox(null)}
+        onNavigate={openLightbox}
+        onReuse={handleReuse}
+        onDelete={requestDeleteImage}
+      />
+
+      <ConfirmDialog
+        open={confirm !== null && confirmContent !== null}
+        title={confirmContent?.title ?? ''}
+        message={confirmContent?.message ?? ''}
+        confirmLabel={confirmContent?.confirmLabel}
+        cancelLabel={confirmContent?.cancelLabel}
+        tone={confirmContent?.tone}
+        loading={confirmLoading}
+        onConfirm={() => void handleConfirm()}
+        onCancel={() => {
+          if (!confirmLoading) setConfirm(null);
+        }}
+      />
+
+      <Toasts toasts={toasts} onDismiss={dismissToast} />
+    </div>
+  );
+}

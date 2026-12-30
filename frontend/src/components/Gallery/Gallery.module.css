@@ -1,0 +1,882 @@
+.card {
+  min-width: 0;
+  padding: 22px 24px 24px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(19, 19, 28, 0.94), rgba(13, 13, 20, 0.98));
+  box-shadow: var(--shadow-md);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  margin-bottom: 18px;
+}
+
+.tabs {
+  display: inline-flex;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: rgba(7, 7, 12, 0.55);
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 640;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.tab:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.tab[aria-selected='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  box-shadow: inset 0 0 0 1px rgba(245, 181, 63, 0.24);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tabCount {
+  display: inline-flex;
+  min-width: 22px;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: inherit;
+  font-size: 0.69rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tab[aria-selected='true'] .tabCount {
+  background: rgba(245, 181, 63, 0.2);
+}
+
+.headerHint {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--text-faint);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 160px;
+}
+
+/* ------------------------------------------------------------------ galeria */
+.masonry {
+  columns: 3 210px;
+  column-gap: 14px;
+}
+
+.tile {
+  position: relative;
+  margin: 0 0 14px;
+  break-inside: avoid;
+  border-radius: 15px;
+  border: 1px solid var(--border);
+  background: #0b0b11;
+  overflow: hidden;
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 180ms ease;
+}
+
+.tile:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.42);
+}
+
+.tile[data-selected='true'] {
+  border-color: rgba(245, 181, 63, 0.72);
+  box-shadow:
+    0 0 0 1px rgba(245, 181, 63, 0.4),
+    0 14px 34px rgba(245, 181, 63, 0.14);
+}
+
+.tileMain {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: #0a0a10;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tileMain:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tileImage {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: cover;
+  background: #0f0f17;
+  transition:
+    transform 420ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    filter 220ms ease;
+}
+
+.tile:hover .tileImage {
+  transform: scale(1.025);
+  filter: brightness(0.86);
+}
+
+.tileBroken {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 170px;
+  padding: 20px;
+  font-size: 0.75rem;
+  color: var(--text-faint);
+}
+
+.selectedBadge {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px 4px 6px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ffd98a, #f5b53f);
+  color: #1c1304;
+  font-size: 0.66rem;
+  font-weight: 760;
+  letter-spacing: 0.01em;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.selectedLabel {
+  line-height: 1;
+}
+
+.tileActions {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity 170ms ease,
+    transform 170ms ease;
+}
+
+.tile:hover .tileActions,
+.tile:focus-within .tileActions {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.tileAction {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(8, 8, 12, 0.78);
+  backdrop-filter: blur(8px);
+  color: #f1ede4;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.tileAction:hover {
+  background: rgba(28, 28, 40, 0.94);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.tileActionDanger:hover {
+  background: rgba(150, 32, 32, 0.9);
+  border-color: rgba(255, 130, 130, 0.6);
+  color: #fff;
+}
+
+.tileCaption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 30px 12px 10px;
+  background: linear-gradient(180deg, transparent, rgba(5, 5, 9, 0.9) 62%);
+  opacity: 0;
+  transition: opacity 180ms ease;
+  pointer-events: none;
+}
+
+.tile:hover .tileCaption,
+.tile:focus-within .tileCaption {
+  opacity: 1;
+}
+
+.tilePrompt {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: #f2eee6;
+}
+
+.tileMeta {
+  font-size: 0.67rem;
+  color: rgba(255, 255, 255, 0.62);
+  font-variant-numeric: tabular-nums;
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding-top: 4px;
+}
+
+.footerCount {
+  font-size: 0.74rem;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.moreButton,
+.retryButton,
+.primaryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 0.79rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 150ms ease;
+}
+
+.moreButton,
+.retryButton {
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+}
+
+.moreButton:hover:not(:disabled),
+.retryButton:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+.moreButton:disabled {
+  opacity: 0.65;
+  cursor: progress;
+}
+
+.primaryButton {
+  border: 1px solid rgba(245, 181, 63, 0.4);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.primaryButton:hover {
+  background: rgba(245, 181, 63, 0.18);
+  border-color: rgba(245, 181, 63, 0.64);
+}
+
+.buttonSpinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: spin 800ms linear infinite;
+}
+
+/* ------------------------------------------------------------------ estados */
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 38px 20px 34px;
+  border-radius: 16px;
+  border: 1px dashed var(--border);
+  background: rgba(255, 255, 255, 0.018);
+  text-align: center;
+}
+
+.stateIcon {
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 4px;
+  border-radius: 17px;
+  border: 1px solid rgba(245, 181, 63, 0.22);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.stateIconError {
+  border-color: rgba(239, 91, 91, 0.3);
+  background: rgba(239, 91, 91, 0.1);
+  color: #ff9d9d;
+}
+
+.stateTitle {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 720;
+  color: var(--text);
+}
+
+.stateText {
+  margin: 0 0 8px;
+  max-width: 420px;
+  font-size: 0.82rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ esqueletos */
+.skeletonGrid {
+  columns: 3 210px;
+  column-gap: 14px;
+}
+
+.skeletonTile {
+  margin-bottom: 14px;
+  break-inside: avoid;
+  border-radius: 15px;
+  border: 1px solid var(--border);
+  background: linear-gradient(
+    100deg,
+    rgba(255, 255, 255, 0.025) 20%,
+    rgba(255, 255, 255, 0.07) 40%,
+    rgba(255, 255, 255, 0.025) 60%
+  );
+  background-size: 220% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+.historyList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.skeletonCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 15px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.skeletonLine {
+  display: block;
+  height: 10px;
+  border-radius: 999px;
+  background: linear-gradient(
+    100deg,
+    rgba(255, 255, 255, 0.03) 20%,
+    rgba(255, 255, 255, 0.08) 40%,
+    rgba(255, 255, 255, 0.03) 60%
+  );
+  background-size: 220% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+.skeletonThumbs {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.skeletonThumbs span {
+  width: 76px;
+  height: 76px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  animation: pulse 1.8s ease-in-out infinite;
+}
+
+/* ------------------------------------------------------------------ histórico */
+.genCard {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 16px 17px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.022);
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+
+.genCard:hover {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.032);
+}
+
+.genCard[data-status='running'],
+.genCard[data-status='queued'] {
+  border-color: rgba(245, 181, 63, 0.3);
+  background: linear-gradient(180deg, rgba(245, 181, 63, 0.055), rgba(255, 255, 255, 0.02));
+}
+
+.genTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.statusBadge[data-status='queued'] {
+  border-color: rgba(245, 181, 63, 0.32);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.statusBadge[data-status='running'] {
+  border-color: rgba(110, 168, 255, 0.34);
+  background: rgba(110, 168, 255, 0.12);
+  color: #b7d1ff;
+}
+
+.statusBadge[data-status='completed'] {
+  border-color: rgba(78, 203, 141, 0.3);
+  background: rgba(78, 203, 141, 0.11);
+  color: #8ee3b8;
+}
+
+.statusBadge[data-status='failed'] {
+  border-color: rgba(239, 91, 91, 0.32);
+  background: rgba(239, 91, 91, 0.11);
+  color: #ffaaaa;
+}
+
+.statusBadge[data-status='cancelled'] {
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-faint);
+}
+
+.statusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.genTime {
+  font-size: 0.71rem;
+  color: var(--text-faint);
+}
+
+.genActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.genAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 620;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.genAction:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.genActionDanger:hover:not(:disabled) {
+  border-color: rgba(239, 91, 91, 0.45);
+  background: rgba(239, 91, 91, 0.11);
+  color: #ffb3b3;
+}
+
+.genAction:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.genPrompt {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.52;
+  color: #ece7dd;
+  overflow-wrap: anywhere;
+}
+
+.genChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.chip {
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(7, 7, 12, 0.42);
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.genProgress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(245, 181, 63, 0.22);
+  background: rgba(245, 181, 63, 0.05);
+}
+
+.genProgressHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
+.genProgressHead strong {
+  color: var(--accent-strong);
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+
+.genProgressTrack {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.genProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e09a21, #ffd98a);
+  box-shadow: 0 0 12px rgba(245, 181, 63, 0.4);
+  transition: width 350ms ease;
+}
+
+.genProgressIndeterminate {
+  width: 36%;
+  animation: indeterminate 1.6s ease-in-out infinite;
+}
+
+.genProgressHint {
+  font-size: 0.68rem;
+  color: var(--text-faint);
+}
+
+.genError {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 91, 91, 0.28);
+  background: rgba(239, 91, 91, 0.08);
+  color: #ffb1b1;
+  font-size: 0.77rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.genError svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.genNote {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--text-faint);
+}
+
+.genThumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.genThumb {
+  width: 88px;
+  height: 88px;
+  padding: 0;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: #0a0a10;
+  overflow: hidden;
+  cursor: zoom-in;
+  transition:
+    border-color 150ms ease,
+    transform 150ms ease;
+}
+
+.genThumb:hover {
+  border-color: rgba(245, 181, 63, 0.55);
+  transform: translateY(-1px);
+}
+
+.genThumb:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.genThumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.genFoot {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--text-faint);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 180% 0;
+  }
+  100% {
+    background-position: -80% 0;
+  }
+}
+
+@keyframes indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+@media (hover: none) {
+  .tileActions {
+    opacity: 1;
+    transform: none;
+  }
+
+  .tileCaption {
+    display: none;
+  }
+
+  .tile:hover .tileImage {
+    transform: none;
+    filter: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .card {
+    padding: 18px 16px 18px;
+    border-radius: 20px;
+  }
+
+  .headerHint {
+    display: none;
+  }
+
+  .masonry,
+  .skeletonGrid {
+    columns: 2 140px;
+    column-gap: 10px;
+  }
+
+  .tile,
+  .skeletonTile {
+    margin-bottom: 10px;
+  }
+
+  .genCard {
+    padding: 14px;
+  }
+
+  .genActions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .genAction {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .genThumb {
+    width: 76px;
+    height: 76px;
+  }
+}
+
+@media (max-width: 420px) {
+  .tab {
+    padding: 7px 10px;
+    font-size: 0.78rem;
+  }
+
+  .tileAction {
+    width: 28px;
+    height: 28px;
+  }
+
+  .tileActions {
+    top: 7px;
+    right: 7px;
+    gap: 4px;
+  }
+
+  .selectedBadge {
+    top: 7px;
+    left: 7px;
+    padding: 7px;
+  }
+
+  .selectedLabel {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeletonTile,
+  .skeletonLine,
+  .skeletonThumbs span,
+  .statusDot {
+    animation: none;
+  }
+
+  .genProgressIndeterminate {
+    animation-duration: 4s;
+  }
+
+  .tileImage,
+  .tile,
+  .tileActions,
+  .tileCaption {
+    transition: none;
+  }
+}
