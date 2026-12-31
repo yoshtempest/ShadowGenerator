@@ -29,7 +29,12 @@ Base local padrão: `http://127.0.0.1:8000`
 | `seed` | `-1` (aleatória) ou 0–4.294.967.295 (padrão `-1`); cada imagem usa `(seed_base + posição) % 2**32` |
 | `steps` | 1–60 (padrão **20**; máx. **35** no perfil `low`) |
 | `cfg` | 1–12 (padrão **7**, aviso acima de 9), arredondado para 2 casas |
-| `mode` | Apenas `"txt2img"` na v1 |
+| `mode` | `"txt2img"` ou `"img2img"` (nesta rota); upscale sob demanda em `POST /api/images/{id}/upscale` |
+| `hires_mode` | `"auto"` (pixel-space se houver upscaler instalado), `"pixel"` ou `"latent"` |
+| `detail_enhance` | `"off"`, `"subtle"` (`FreeU_V2` + `RescaleCFG`) ou `"strong"` (`+ PAG`) |
+| `sharpen` | booleano; Unsharp Mask sutil pós-geração |
+| `source_image_id` / `denoise` | Obrigatório em `img2img`; `denoise` entre 0,15 e 0,9 (padrão 0,38) |
+| Famílias de modelo | `sd15` e `sdxl` executáveis; `flux`/`sd3` aparecem desabilitadas |
 | `sampler` | `dpmpp_2m` (padrão), `dpmpp_2m_sde`, `dpmpp_3m_sde`, `euler`, `euler_ancestral`, `heun` |
 | `scheduler` | `karras` (padrão), `normal`, `exponential`, `sgm_uniform`, `simple` |
 | `clip_skip` | 1–4 (padrão 1) |
@@ -373,6 +378,16 @@ Imagens PNG baixadas carregam metadados embutidos em chunks de texto comprimidos
 
 ```bash
 curl -OJ http://127.0.0.1:8000/api/images/<id>/download
+```
+
+### `POST /api/images/{image_id}/upscale` → `202`
+
+Enfileira um aprimoramento HD (upscale 2× ou 4× sob demanda) a partir de uma imagem já gerada, com refino leve opcional (`refine: true`, `denoise: 0.28`, `steps: 10`) e nitidez sutil (`sharpen: true`). A imagem resultante mantém `source_image_id` e `source_image_url` para o comparador Antes/Depois.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/images/<id>/upscale \
+  -H 'Content-Type: application/json' \
+  -d '{"upscale_factor": 2, "refine": false, "sharpen": true}'
 ```
 
 ### `DELETE /api/images/{image_id}` → `204`

@@ -22,8 +22,13 @@ O computador alvo tem **~8 GB de RAM total**, **~2 GB de swap** e **GPU NVIDIA G
   - `config.py` / `constants.py` / `system_info.py`: configurações `SHADOW_*`, limites e detecção automática de RAM/VRAM (`memory_profile`: `low` para <12 GB RAM ou ≤6 GB VRAM, ou `balanced`).
   - `quality.py`: `ProfileLimits` (`LOW_MEMORY_LIMITS` vs `BALANCED_LIMITS`), `RenderPlan`, `should_use_tiled_vae`, `estimate_generation_cost`, `validate_profile_constraints`.
   - `styles.py`: presets de estilo em inglês com `clean_prompt` (remove duplicatas/buzzwords repetidas) e `compose_prompt` (nunca duplica termos já presentes no prompt).
-  - `engine/workflows/sd15_txt2img.py`: grafo `sd15_txt2img@3`. Nós base `1..7` estáveis (`7` = `SaveImage`), extras `8..17` (VAE, CLIP skip, LoRAs, Hires fix, upscale). Usa **`VAEDecodeTiled`** (`tile_size=512, overlap=64, temporal_size=64, temporal_overlap=8`) acima de 0,8 MP ou quando RAM disponível < 2 GB.
-  - `engine/comfy_client.py` & `comfy_engine.py`: cliente REST (`/api/...`) + WS do ComfyUI, rastreia nó em execução (`executing`), emite estágios (`preparing`, `base`, `hires`, `vae`, `upscale`, `saving`), watchdog de timeout global e sem progresso (`generation_stall_timeout_seconds`), tolerância a falhas transitórias de `/api/history` e `POST /api/free`.
+  - `engine/workflows/`:
+    - `sd15_txt2img.py`: grafo `sd15_txt2img@4` / `sd15_img2img@1`. Nós base `1..7` estáveis (`7` = `SaveImage`), extras `8..17` (VAE, CLIP skip, LoRAs, Hires, upscale) e `18..28` (`FreeU_V2`, `PerturbedAttentionGuidance`, `RescaleCFG`, **Pixel-Space Hires Fix** com `ImageUpscaleWithModel` + `VAEEncodeTiled`, e `img2img` via `LoadImage`).
+    - `sdxl_txt2img.py`: grafo `sdxl_txt2img@1` (`CLIPTextEncodeSDXL`, `VAEDecodeTiled` sempre ativo, detecção de checkpoints Lightning/Turbo).
+    - `image_upscale.py`: grafo `image_upscale@1` para **Aprimorar HD (2×)** sob demanda (`POST /api/images/{id}/upscale`) com refino opcional.
+  - `engine/comfy_client.py` & `comfy_engine.py`: cliente REST (`/api/...`, incluindo `/api/upload/image` e `/api/free`) + WS do ComfyUI, rastreia nó em execução (`executing`), emite estágios, watchdog de timeout global e sem progresso.
+  - `services/storage.py`: `thumbnail_size=640`, `thumbnail_quality=88` e Unsharp Mask sutil opcional (`sharpen=True`).
+  - `services/models.py`: escaneia checkpoints (SD 1.5 + SDXL + `is_fast_model`), VAEs (nunca aplica VAE SD 1.5 em SDXL), upscalers com seleção por estilo (`RealESRGAN_x2plus`, `RealESRGAN_x4plus_anime_6B`, `4x-UltraSharp`, `RealESRGAN_x4plus`), LoRAs e `models/embeddings/`.
   - `services/generation_queue.py`: fila com 1 worker, single-flight lock + histerese (3 falhas + grace period 25 s) no health check, estado `busy`, progresso por estágios limitado a **99%** até `storage.save` concluir, métricas por etapa em `Generation.params["metrics"]` e recuperação de órfãos no startup.
   - `api/routes_system.py`: `GET /api/health` (inclui `system.profile` e `system.limits`), `GET /api/models` e alias leve `GET /health`.
 - **Frontend (`frontend/src/`):** React 19 + TypeScript + Vite + CSS Modules; build estático em `frontend/dist` servido pelo FastAPI em `/`.

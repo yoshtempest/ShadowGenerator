@@ -7,7 +7,7 @@
 #   ./scripts/download_models.sh --only vae      # baixa apenas itens específicos (separados por vírgula)
 #   ./scripts/download_models.sh --list          # mostra o catálogo, tamanhos, licenças e checksums
 #
-# Itens: dreamshaper, realistic_vision, base_sd15 (alias: base), vae, realesrgan
+# Itens: dreamshaper, realistic_vision, base_sd15 (alias: base), vae, realesrgan_x2, realesrgan_anime, realesrgan
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
@@ -19,8 +19,8 @@ CHECKPOINT_DIR="${SHADOW_MODELS_DIR:-$ASSETS_ROOT/checkpoints}"
 VAE_DIR="$ASSETS_ROOT/vae"
 UPSCALE_DIR="$ASSETS_ROOT/upscale_models"
 
-RECOMMENDED_ITEMS=(dreamshaper realistic_vision vae realesrgan)
-ALL_ITEMS=(dreamshaper realistic_vision base_sd15 vae realesrgan)
+RECOMMENDED_ITEMS=(dreamshaper realistic_vision vae realesrgan_x2 realesrgan_anime realesrgan)
+ALL_ITEMS=(dreamshaper realistic_vision base_sd15 vae realesrgan_x2 realesrgan_anime realesrgan)
 
 normalize_key() {
   case "$1" in
@@ -28,6 +28,8 @@ normalize_key() {
     dreamshaper|dreamshaper_8|dreamshaper-8) printf 'dreamshaper' ;;
     realistic_vision|realistic-vision|realistic|realistic_vision_v6) printf 'realistic_vision' ;;
     vae|vae_ft_mse|vae-ft-mse) printf 'vae' ;;
+    realesrgan_x2|x2|x2plus|realesrgan-x2) printf 'realesrgan_x2' ;;
+    realesrgan_anime|anime|anime_6b|realesrgan-anime) printf 'realesrgan_anime' ;;
     realesrgan|real-esrgan|upscaler|esrgan) printf 'realesrgan' ;;
     *) printf '%s' "$1" ;;
   esac
@@ -47,6 +49,12 @@ catalog_entry() {
       ;;
     vae)
       printf '%s\n' 'vae-ft-mse-840000-ema-pruned.safetensors|'"$VAE_DIR"'|https://huggingface.co/stabilityai/sd-vae-ft-mse-original/resolve/main/vae-ft-mse-840000-ema-pruned.safetensors|735e4c3a447a3255760d7f86845f09f937809baa529c17370d83e4c3758f3c75|335 MB|CreativeML OpenRAIL-M|VAE MSE 840000: cor, contraste e rostos'
+      ;;
+    realesrgan_x2)
+      printf '%s\n' 'RealESRGAN_x2plus.pth|'"$UPSCALE_DIR"'|https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth|49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb|67 MB|BSD-3-Clause (Real-ESRGAN)|Real-ESRGAN x2plus: upscale 2x rápido e nítido (ideal para Pixel-Space Hires e Aprimorar HD)'
+      ;;
+    realesrgan_anime)
+      printf '%s\n' 'RealESRGAN_x4plus_anime_6B.pth|'"$UPSCALE_DIR"'|https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth|f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da|18 MB|BSD-3-Clause (Real-ESRGAN)|Real-ESRGAN Anime 6B: ultra rápido e preserva line art em anime/ilustrações'
       ;;
     realesrgan)
       printf '%s\n' 'RealESRGAN_x4plus.pth|'"$UPSCALE_DIR"'|https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth|4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1|67 MB|BSD-3-Clause (Real-ESRGAN)|Real-ESRGAN x4plus: upscale 4x para fotografia e uso geral'

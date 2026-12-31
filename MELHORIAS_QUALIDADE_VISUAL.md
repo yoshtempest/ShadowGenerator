@@ -147,4 +147,7 @@ Todos os nós abaixo **já existem** em `engine/ComfyUI/comfy_extras/` sem insta
 9. Implementar **`img2img`** (reutilizar imagem como base com denoise configurável).
 10. Adicionar **remoção de fundo real** (`PNG` transparente pós-geração), comparador Antes/Depois e miniaturas WebP `640px` (qualidade 88).
 
-> Nenhuma alteração de código foi feita neste documento; ele serve como plano priorizado para a próxima etapa de implementação focada em qualidade visual.
+> **Status de implementação (31/12/2026):**
+> - **Onda 1 (concluída):** Pixel-Space Hires Fix (`sd15_txt2img@4` com `VAEEncodeTiled` + fallback latente), nós nativos `FreeU_V2` + `RescaleCFG` + `PerturbedAttentionGuidance` (`detail_enhance`), botão/endpoint **Aprimorar HD (2×)** (`POST /api/images/{id}/upscale`), seleção automática de upscaler por estilo e catálogo SHA-256 atualizado (`realesrgan_x2` e `realesrgan_anime` em `download_models.sh`).
+> - **Onda 2 (parcialmente concluída):** suporte completo a **SDXL / SDXL Lightning** (`sdxl_txt2img@1` com `CLIPTextEncodeSDXL`, `VAEDecodeTiled` obrigatório e proteção de VAE/perfil `low`) e suporte a **Embeddings negativos** (`models/embeddings/` + chips clicáveis). *Pendentes:* FaceDetailer dedicado (requer detector de rosto adicional) e teste visual opt-in de `--fp16-unet`.
+> - **Onda 3 (parcialmente concluída):** modo **`img2img`** (`sd15_img2img@1` / `sdxl_img2img`), nitidez final sutil (`UnsharpMask`), comparador **Antes / Depois** interativo no Viewer e miniaturas WebP `640px` (qualidade 88). *Pendente:* remoção de fundo (`RMBG`/`BiRefNet`).
