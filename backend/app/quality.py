@@ -289,8 +289,23 @@ def validate_profile_constraints(
     hires_steps: int,
     upscale_factor: int,
     limits: ProfileLimits,
+    model_family: str = "sd15",
 ) -> str | None:
     """Valida limites combinados para o perfil de memória ativo; retorna erro ou None."""
+    if model_family == "sdxl" and limits.profile == "low":
+        if hires_fix:
+            return (
+                "No perfil 6 GB VRAM / 8 GB RAM, modelos SDXL já geram em alta resolução nativa "
+                "(ex.: 1024 × 1024). Desative o Hires fix e use 'Aprimorar HD' após gerar."
+            )
+        if upscale_factor > 0:
+            return (
+                "No perfil 6 GB VRAM / 8 GB RAM, não combine SDXL com upscale na mesma geração. "
+                "Gere primeiro e clique em 'Aprimorar HD (2×)' depois."
+            )
+        if count > 1:
+            return "Com SDXL no perfil 6 GB VRAM / 8 GB RAM, gere 1 imagem por vez."
+
     if steps > limits.max_steps:
         return (
             f"No perfil de memória {limits.profile} (6 GB VRAM / 8 GB RAM), "

@@ -14,7 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import Settings
-from app.constants import DEFAULT_HIRES_STEPS, MAX_SEED
+from app.constants import (
+    DEFAULT_HIRES_STEPS,
+    MAX_OUTPUT_DIMENSION,
+    MAX_OUTPUT_PIXELS,
+    MAX_SEED,
+    STANDALONE_UPSCALE_MAX_DIMENSION_LOW,
+    STANDALONE_UPSCALE_MAX_PIXELS_LOW,
+)
 from app.database import Database
 from app.db_models import Generation, Image, new_uuid, utcnow
 from app.domain import ACTIVE_STATUSES, GenerationStage, GenerationStatus, stage_label
@@ -28,6 +35,7 @@ from app.exceptions import (
 )
 from app.quality import (
     ProfileLimits,
+    clamp_output_dimensions,
     compute_render_plan,
     estimate_generation_cost,
     limits_for_profile,
@@ -40,6 +48,7 @@ from app.schemas import (
     ImageOut,
     ModelInfoOut,
     QueueStatsOut,
+    UpscaleImageRequest,
 )
 from app.services.events import EventBus
 from app.services.models import ModelCatalog
@@ -313,12 +322,37 @@ class GenerationQueue:
         style = request.style
         final_prompt = compose_prompt(request.prompt, style)
         final_negative = compose_negative_prompt(request.negative_prompt, style)
-        vae = self.catalog.resolve_vae(request.vae)
+        vae = self.catalog.resolve_vae(request.vae, model_family=model.family)
         upscaler = (
-            self.catalog.resolve_upscaler(request.upscaler)
+            self.catalog.resolve_upscaler(request.upscaler, style=style)
             if request.upscale_factor > 0
             else None
         )
+        # Pixel-space Hires: usa upscaler instalado automaticamente (ou cai para latente).
+        hires_upscaler: str | None = None
+        effective_hires_mode = request.hires_mode
+        if request.hires_fix and request.hires_mode != "latent":
+            if upscaler:
+                hires_upscaler = upscaler
+                effective_hires_mode = "pixel"
+            else:
+                default_up = self.catalog.default_upscaler(style=style)
+                if default_up:
+                    hires_upscaler = default_up
+                    effective_hires_mode = "pixel"
+                else:
+                    effective_hires_mode = "latent"
+        elif request.hires_fix:
+            effective_hires_mode = "latent"
+
+        if request.mode == "img2img":
+            if not request.source_image_id:
+                raise NotFoundError("Imagem de origem não informada para img2img.")
+            async with self.db.session() as check_session:
+                source_img = await check_session.get(Image, request.source_image_id)
+                if source_img is None or not self.storage.image_path(source_img).is_file():
+                    raise NotFoundError("Imagem de origem não encontrada para img2img.")
+
         self.catalog.validate_loras([lora.name for lora in request.loras])
         loras = [lora.model_dump() for lora in request.loras]
         limits = self.active_limits()
@@ -353,6 +387,12 @@ class GenerationQueue:
             "hires_scale": request.hires_scale,
             "hires_denoise": request.hires_denoise,
             "hires_steps": request.hires_steps,
+            "hires_mode": effective_hires_mode,
+            "hires_upscaler": hires_upscaler,
+            "detail_enhance": request.detail_enhance,
+            "sharpen": request.sharpen,
+            "source_image_id": request.source_image_id,
+            "denoise": request.denoise if request.mode == "img2img" else 1.0,
             "upscale_factor": request.upscale_factor,
             "upscaler": upscaler,
             "loras": loras,
@@ -392,6 +432,116 @@ class GenerationQueue:
                 progress=0.0,
                 current_step=0,
                 total_steps=per_image_steps * request.count,
+                current_image=0,
+                params=params,
+            )
+            session.add(generation)
+            await session.commit()
+            await session.refresh(generation, attribute_names=["images"])
+            out = GenerationOut.from_db(generation, queue_position=len(self._pending) + 1)
+        self._pending.append(generation.id)
+        self._wake.set()
+        self.events.publish("generation.created", {"generation": out.model_dump(mode="json")})
+        self._publish_queue()
+        return out
+
+    async def enqueue_upscale(
+        self, image_id: str, request: UpscaleImageRequest
+    ) -> GenerationOut:
+        """Enfileira um aprimoramento HD (upscale 2x/4x sob demanda) de uma imagem pronta."""
+        async with self.db.session() as session:
+            source = await session.get(
+                Image, image_id, options=[selectinload(Image.generation)]
+            )
+            if source is None or source.generation is None:
+                raise NotFoundError("Imagem não encontrada.")
+            if not self.storage.image_path(source).is_file():
+                raise NotFoundError("Arquivo da imagem de origem não encontrado no disco.")
+            src_gen = source.generation
+            src_params = src_gen.params if isinstance(src_gen.params, dict) else {}
+            style = str(src_params.get("style", "none"))
+
+        upscaler = self.catalog.resolve_upscaler(request.upscaler, style=style)
+        model = self.catalog.find(src_gen.model) or self.catalog.resolve(None)
+        vae = self.catalog.resolve_vae(
+            str(src_params.get("vae", "auto")), model_family=model.family
+        )
+        limits = self.active_limits()
+        max_dim = (
+            STANDALONE_UPSCALE_MAX_DIMENSION_LOW
+            if limits.profile == "low"
+            else MAX_OUTPUT_DIMENSION
+        )
+        max_px = (
+            STANDALONE_UPSCALE_MAX_PIXELS_LOW
+            if limits.profile == "low"
+            else MAX_OUTPUT_PIXELS
+        )
+        out_w, out_h = clamp_output_dimensions(
+            source.width * request.upscale_factor,
+            source.height * request.upscale_factor,
+            max_dim=max_dim,
+            max_pixels=max_px,
+        )
+        estimated_seconds = 14 if not request.refine else 38
+        total_steps = request.steps if request.refine else 1
+        params = {
+            "style": style,
+            "original_prompt": src_params.get("original_prompt", src_gen.prompt),
+            "original_negative_prompt": src_params.get(
+                "original_negative_prompt", src_gen.negative_prompt
+            ),
+            "clip_skip": int(src_params.get("clip_skip", 1)),
+            "vae": vae,
+            "hires_fix": False,
+            "hires_scale": 1.0,
+            "hires_denoise": request.denoise,
+            "hires_steps": 0,
+            "hires_mode": "off",
+            "detail_enhance": "off",
+            "sharpen": request.sharpen,
+            "refine": request.refine,
+            "denoise": request.denoise,
+            "source_image_id": source.id,
+            "upscale_factor": request.upscale_factor,
+            "upscaler": upscaler,
+            "loras": [],
+            "stage": GenerationStage.QUEUED.value,
+            "memory_profile": limits.profile,
+            "render_plan": {
+                "base_width": source.width,
+                "base_height": source.height,
+                "diffusion_width": out_w,
+                "diffusion_height": out_h,
+                "output_width": out_w,
+                "output_height": out_h,
+                "max_output_dimension": max_dim,
+                "max_output_pixels": max_px,
+            },
+            "metrics": {
+                "estimated_seconds": estimated_seconds,
+                "memory_profile": limits.profile,
+                "stage_durations_s": {},
+            },
+        }
+        async with self.db.session() as session:
+            generation = Generation(
+                status=GenerationStatus.QUEUED,
+                mode="upscale",
+                prompt=src_gen.prompt,
+                negative_prompt=src_gen.negative_prompt,
+                model=model.name,
+                width=source.width,
+                height=source.height,
+                count=1,
+                seed=source.seed,
+                steps=total_steps,
+                cfg=src_gen.cfg,
+                sampler=src_gen.sampler,
+                scheduler=src_gen.scheduler,
+                progress=0.0,
+                current_step=0,
+                total_steps=total_steps,
                 current_image=0,
                 params=params,
             )
@@ -639,15 +789,34 @@ class GenerationQueue:
                     )
                     hires_fix = bool(params.get("hires_fix", False))
                     hires_scale = float(params.get("hires_scale", 1.5))
-                    hires_denoise = float(params.get("hires_denoise", 0.45))
+                    hires_denoise = float(params.get("hires_denoise", 0.38))
                     hires_steps = int(params.get("hires_steps", DEFAULT_HIRES_STEPS))
+                    hires_mode = str(params.get("hires_mode", "latent"))
+                    hires_upscaler_raw = params.get("hires_upscaler")
+                    hires_upscaler = str(hires_upscaler_raw) if hires_upscaler_raw else None
+                    detail_enhance = str(params.get("detail_enhance", "off"))
+                    sharpen = bool(params.get("sharpen", False))
+                    refine = bool(params.get("refine", False))
+                    denoise = float(params.get("denoise", 1.0))
+                    source_image_id = params.get("source_image_id")
                     clip_skip = int(params.get("clip_skip", 1))
                     vae = str(params.get("vae", "embedded"))
                     upscale_factor = int(params.get("upscale_factor", 0))
                     upscaler_raw = params.get("upscaler")
                     upscaler = str(upscaler_raw) if upscaler_raw else None
-                    heavy_job = hires_fix or upscale_factor > 0
+                    heavy_job = hires_fix or upscale_factor > 0 or generation.mode == "upscale"
                     limits = self.active_limits()
+                    stored_plan = (
+                        params.get("render_plan")
+                        if isinstance(params.get("render_plan"), dict)
+                        else {}
+                    )
+                    max_out_dim = int(
+                        stored_plan.get("max_output_dimension", limits.max_output_dimension)
+                    )
+                    max_out_px = int(
+                        stored_plan.get("max_output_pixels", limits.max_output_pixels)
+                    )
                     plan = compute_render_plan(
                         generation.width,
                         generation.height,
@@ -656,6 +825,8 @@ class GenerationQueue:
                         upscale_factor=upscale_factor,
                         limits=limits,
                     )
+                    out_w = int(stored_plan.get("output_width", plan.output_width))
+                    out_h = int(stored_plan.get("output_height", plan.output_height))
                     per_image_steps = generation.steps + (hires_steps if hires_fix else 0)
                     total_steps = per_image_steps * generation.count
 
@@ -678,6 +849,24 @@ class GenerationQueue:
                     if not model.supported:
                         raise ShadowError(model.reason or "Esta família de modelo não é suportada.")
 
+                    uploaded_source_name: str | None = None
+                    if generation.mode in ("img2img", "upscale"):
+                        if not isinstance(source_image_id, str) or not source_image_id:
+                            raise ShadowError("Imagem de origem ausente para esta operação.")
+                        source_image = await session.get(Image, source_image_id)
+                        if source_image is None or not self.storage.image_path(
+                            source_image
+                        ).is_file():
+                            raise ShadowError(
+                                "A imagem de origem não foi encontrada no disco."
+                            )
+                        source_bytes = await asyncio.to_thread(
+                            self.storage.read_bytes, source_image
+                        )
+                        uploaded_source_name = await self.engine.upload_image(
+                            source_bytes, f"shadow_src_{source_image.id[:8]}.png"
+                        )
+
                     base_seed = (
                         generation.seed
                         if generation.seed >= 0
@@ -692,6 +881,7 @@ class GenerationQueue:
                             plan.diffusion_width,
                             plan.diffusion_height,
                             ram_available_mb=host_mem.ram_available_mb,
+                            force=(model.family == "sdxl"),
                         )
                         tiled_vae_used = tiled_vae_used or use_tiled
                         spec = GenerationSpec(
@@ -716,11 +906,17 @@ class GenerationQueue:
                             hires_scale=hires_scale,
                             hires_denoise=hires_denoise,
                             hires_steps=hires_steps,
+                            hires_mode=hires_mode,
+                            detail_enhance=detail_enhance,
                             upscale_factor=upscale_factor,
                             upscaler=upscaler,
+                            hires_upscaler=hires_upscaler,
+                            source_image_name=uploaded_source_name,
+                            denoise=denoise,
+                            refine=refine,
                             tiled_vae=use_tiled,
-                            max_output_dimension=limits.max_output_dimension,
-                            max_output_pixels=limits.max_output_pixels,
+                            max_output_dimension=max_out_dim,
+                            max_output_pixels=max_out_px,
                         )
 
                         image_state = {
@@ -861,6 +1057,10 @@ class GenerationQueue:
                             "hires_scale": hires_scale,
                             "hires_denoise": hires_denoise,
                             "hires_steps": hires_steps,
+                            "hires_mode": result.meta.get("hires_mode", hires_mode),
+                            "detail_enhance": detail_enhance,
+                            "sharpen": sharpen,
+                            "source_image_id": source_image_id,
                             "upscale_factor": upscale_factor,
                             "upscaler": upscaler,
                             "loras": loras_raw,
@@ -868,13 +1068,13 @@ class GenerationQueue:
                             "base_height": generation.height,
                             "diffusion_width": plan.diffusion_width,
                             "diffusion_height": plan.diffusion_height,
-                            "output_width": plan.output_width,
-                            "output_height": plan.output_height,
-                            "width": plan.output_width,
-                            "height": plan.output_height,
+                            "output_width": out_w,
+                            "output_height": out_h,
+                            "width": out_w,
+                            "height": out_h,
                         }
                         stored = await asyncio.to_thread(
-                            self.storage.save, image_id, result.data, png_meta
+                            self.storage.save, image_id, result.data, png_meta, sharpen=sharpen
                         )
                         if cancel_event.is_set():
                             await asyncio.to_thread(

@@ -21,6 +21,13 @@ router = APIRouter(prefix="/api/generations", tags=["gerações"])
 async def create_generation(
     payload: GenerationRequest, state: AppState = Depends(get_state)
 ) -> GenerationOut:
+    engine_status = await state.queue.check_engine_health()
+    if not engine_status.online:
+        raise EngineUnavailableError(
+            "O motor de geração (ComfyUI) está offline. "
+            f"Inicie o ComfyUI em {state.settings.comfyui_url} e tente novamente."
+        )
+    model = state.catalog.resolve(payload.model)
     limits = state.queue.active_limits()
     profile_error = validate_profile_constraints(
         width=payload.width,
@@ -33,17 +40,10 @@ async def create_generation(
         hires_steps=payload.hires_steps,
         upscale_factor=payload.upscale_factor,
         limits=limits,
+        model_family=model.family,
     )
     if profile_error is not None:
         raise InvalidParameterError(profile_error)
-
-    engine_status = await state.queue.check_engine_health()
-    if not engine_status.online:
-        raise EngineUnavailableError(
-            "O motor de geração (ComfyUI) está offline. "
-            f"Inicie o ComfyUI em {state.settings.comfyui_url} e tente novamente."
-        )
-    model = state.catalog.resolve(payload.model)
     return await state.queue.enqueue(payload, model)
 
 

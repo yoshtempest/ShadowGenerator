@@ -22,10 +22,20 @@ from app.engine.base import (
 )
 from app.engine.comfy_client import ComfyClient
 from app.engine.workflows import workflow_registry
+from app.engine.workflows.image_upscale import UPSCALE_WORKFLOW_VERSION
 from app.engine.workflows.sd15_txt2img import (
+    IMG2IMG_WORKFLOW_VERSION,
     NODE_DECODE,
+    NODE_HIRES_BASE_DECODE,
+    NODE_HIRES_ENCODE,
     NODE_HIRES_SAMPLER,
     NODE_HIRES_UPSCALE,
+    NODE_HIRES_UPSCALE_IMAGE,
+    NODE_HIRES_UPSCALE_MODEL,
+    NODE_HIRES_UPSCALE_SCALE,
+    NODE_IMG2IMG_ENCODE,
+    NODE_IMG2IMG_SCALE,
+    NODE_LOAD_IMAGE,
     NODE_SAMPLER,
     NODE_SAVE,
     NODE_UPSCALE_IMAGE,
@@ -33,6 +43,7 @@ from app.engine.workflows.sd15_txt2img import (
     NODE_UPSCALE_SCALE,
     WORKFLOW_VERSION,
 )
+from app.engine.workflows.sdxl_txt2img import SDXL_WORKFLOW_VERSION
 from app.exceptions import (
     EngineError,
     EngineGenerationError,
@@ -46,7 +57,15 @@ logger = logging.getLogger(__name__)
 OUTPUT_NODE_ID = NODE_SAVE
 
 _NODE_TO_STAGE: dict[str, str] = {
+    NODE_LOAD_IMAGE: GenerationStage.PREPARING.value,
+    NODE_IMG2IMG_SCALE: GenerationStage.PREPARING.value,
+    NODE_IMG2IMG_ENCODE: GenerationStage.PREPARING.value,
     NODE_SAMPLER: GenerationStage.BASE.value,
+    NODE_HIRES_BASE_DECODE: GenerationStage.HIRES.value,
+    NODE_HIRES_UPSCALE_MODEL: GenerationStage.HIRES.value,
+    NODE_HIRES_UPSCALE_IMAGE: GenerationStage.HIRES.value,
+    NODE_HIRES_UPSCALE_SCALE: GenerationStage.HIRES.value,
+    NODE_HIRES_ENCODE: GenerationStage.HIRES.value,
     NODE_HIRES_UPSCALE: GenerationStage.HIRES.value,
     NODE_HIRES_SAMPLER: GenerationStage.HIRES.value,
     NODE_DECODE: GenerationStage.VAE.value,
@@ -55,6 +74,16 @@ _NODE_TO_STAGE: dict[str, str] = {
     NODE_UPSCALE_SCALE: GenerationStage.UPSCALE.value,
     NODE_SAVE: GenerationStage.SAVING.value,
 }
+
+
+def _workflow_version_for(spec: GenerationSpec) -> str:
+    if spec.mode == "upscale":
+        return UPSCALE_WORKFLOW_VERSION
+    if spec.model_family == "sdxl":
+        return SDXL_WORKFLOW_VERSION
+    if spec.mode == "img2img":
+        return IMG2IMG_WORKFLOW_VERSION
+    return WORKFLOW_VERSION
 
 
 def humanize_comfy_error(message: str) -> str:
@@ -151,6 +180,9 @@ class ComfyEngine(Engine):
 
     async def free_memory(self) -> None:
         await self.client.free_memory(unload_models=False)
+
+    async def upload_image(self, data: bytes, filename: str) -> str:
+        return await self.client.upload_image(data, filename)
 
     async def generate(
         self,
@@ -280,10 +312,16 @@ class ComfyEngine(Engine):
                                 "prompt_id": prompt_id,
                                 "comfy_filename": image_ref["filename"],
                                 "comfy_subfolder": image_ref.get("subfolder", ""),
-                                "workflow_version": WORKFLOW_VERSION,
+                                "workflow_version": _workflow_version_for(spec),
                                 "vae": spec.vae,
                                 "tiled_vae": workflow.get(NODE_DECODE, {}).get("class_type")
                                 == "VAEDecodeTiled",
+                                "hires_mode": (
+                                    "pixel"
+                                    if NODE_HIRES_UPSCALE_IMAGE in workflow
+                                    else ("latent" if NODE_HIRES_UPSCALE in workflow else "off")
+                                ),
+                                "detail_enhance": spec.detail_enhance,
                                 "clip_skip": spec.clip_skip,
                                 "loras": [
                                     {
@@ -349,6 +387,12 @@ class ComfyEngine(Engine):
         self, spec: GenerationSpec, prompt_id: str
     ) -> tuple[int, int] | None:
         """Converte o progresso por nó do ComfyUI em passos acumulados (base + hires)."""
+        if spec.mode == "upscale":
+            if spec.refine:
+                refine_prog = self.client.node_progress(prompt_id, NODE_HIRES_SAMPLER)
+                if refine_prog is not None:
+                    return min(refine_prog[0], spec.steps), spec.steps
+            return self.client.latest_progress(prompt_id)
         if spec.hires_fix:
             total = spec.steps + spec.hires_steps
             first = self.client.node_progress(prompt_id, NODE_SAMPLER)

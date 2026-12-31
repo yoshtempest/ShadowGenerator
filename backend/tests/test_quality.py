@@ -206,7 +206,7 @@ def test_catalog_assets_absent_fallbacks(tmp_path: Path) -> None:
 
 
 def test_workflow_quality_nodes_and_version() -> None:
-    assert WORKFLOW_VERSION == "sd15_txt2img@3"
+    assert WORKFLOW_VERSION == "sd15_txt2img@4"
     spec = make_spec(
         vae="vae-ft-mse-840000-ema-pruned.safetensors",
         clip_skip=2,
@@ -218,6 +218,7 @@ def test_workflow_quality_nodes_and_version() -> None:
         hires_scale=1.5,
         hires_denoise=0.45,
         hires_steps=12,
+        hires_mode="latent",
         upscale_factor=2,
         upscaler="RealESRGAN_x4plus.pth",
     )

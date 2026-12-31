@@ -52,8 +52,8 @@ class Settings(BaseSettings):
     engine_busy_grace_seconds: float = 25.0
     free_memory_after_heavy_job: bool = True
 
-    thumbnail_size: int = 512
-    thumbnail_quality: int = 82
+    thumbnail_size: int = 640
+    thumbnail_quality: int = 88
 
     static_dir: Path = Field(default=PROJECT_ROOT / "frontend" / "dist")
     cors_origins: list[str] = Field(

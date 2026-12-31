@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from PIL import Image as PILImage
-from PIL import ImageOps, PngImagePlugin, UnidentifiedImageError
+from PIL import ImageFilter, ImageOps, PngImagePlugin, UnidentifiedImageError
 
 from app.config import Settings
 from app.db_models import Image
@@ -39,7 +39,12 @@ class ImageStorage:
         self.thumbnail_quality = settings.thumbnail_quality
 
     def save(
-        self, image_id: str, data: bytes, metadata: dict[str, Any] | None = None
+        self,
+        image_id: str,
+        data: bytes,
+        metadata: dict[str, Any] | None = None,
+        *,
+        sharpen: bool = False,
     ) -> StoredImage:
         if not data:
             raise ValueError("O motor retornou uma imagem vazia.")
@@ -50,22 +55,40 @@ class ImageStorage:
                 opened.load()
                 width, height = opened.size
                 fmt = (opened.format or "PNG").upper()
+                working: PILImage.Image = opened
+                if sharpen:
+                    working = self._apply_subtle_sharpen(opened)
                 if fmt == "PNG":
                     extension = ".png"
-                    payload = self._png_with_metadata(opened, metadata) if metadata else data
-                    rgb = self._flatten_for_thumbnail(opened)
+                    if metadata or sharpen:
+                        payload = self._png_with_metadata(working, metadata or {})
+                    else:
+                        payload = data
+                    rgb = self._flatten_for_thumbnail(working)
                 elif fmt == "JPEG":
-                    extension, payload = ".jpg", data
-                    rgb = self._flatten_for_thumbnail(opened)
+                    extension = ".jpg"
+                    if sharpen:
+                        buffer = io.BytesIO()
+                        working.convert("RGB").save(buffer, format="JPEG", quality=94)
+                        payload = buffer.getvalue()
+                    else:
+                        payload = data
+                    rgb = self._flatten_for_thumbnail(working)
                 elif fmt == "WEBP":
-                    extension, payload = ".webp", data
-                    rgb = self._flatten_for_thumbnail(opened)
+                    extension = ".webp"
+                    if sharpen:
+                        buffer = io.BytesIO()
+                        working.save(buffer, format="WEBP", quality=94)
+                        payload = buffer.getvalue()
+                    else:
+                        payload = data
+                    rgb = self._flatten_for_thumbnail(working)
                 else:
                     extension = ".png"
                     buffer = io.BytesIO()
-                    opened.save(buffer, format="PNG")
+                    working.save(buffer, format="PNG")
                     payload = buffer.getvalue()
-                    rgb = self._flatten_for_thumbnail(opened)
+                    rgb = self._flatten_for_thumbnail(working)
         except (UnidentifiedImageError, OSError, ValueError) as exc:
             raise ValueError(f"O motor retornou dados de imagem inválidos: {exc}") from exc
 
@@ -116,6 +139,23 @@ class ImageStorage:
 
     def image_path(self, image: Image) -> Path:
         return self.images_dir / Path(image.filename).name
+
+    def read_bytes(self, image: Image) -> bytes:
+        path = self.image_path(image)
+        return path.read_bytes()
+
+    @staticmethod
+    def _apply_subtle_sharpen(image: PILImage.Image) -> PILImage.Image:
+        """Unsharp mask muito sutil para compensar maciez da reamostragem sem criar halos."""
+        if image.mode in ("RGBA", "LA"):
+            rgba = image.convert("RGBA")
+            rgb, alpha = rgba.convert("RGB"), rgba.getchannel("A")
+            sharpened = rgb.filter(ImageFilter.UnsharpMask(radius=1.0, percent=30, threshold=3))
+            sharpened.putalpha(alpha)
+            return sharpened
+        return image.convert("RGB").filter(
+            ImageFilter.UnsharpMask(radius=1.0, percent=30, threshold=3)
+        )
 
     def thumbnail_path(self, image: Image) -> Path | None:
         if not image.thumbnail_filename:

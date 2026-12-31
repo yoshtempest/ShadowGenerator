@@ -40,8 +40,9 @@ async def test_models_lists_supported_and_default(settings: Settings) -> None:
         names = [model["name"] for model in body["models"]]
         assert "v1-5-pruned-emaonly.safetensors" in names
         assert "sdxl_model.safetensors" in names
+        assert "flux1_dev.safetensors" in names
         assert body["default_model"] == "v1-5-pruned-emaonly.safetensors"
-        assert body["supported_families"] == ["sd15"]
+        assert body["supported_families"] == ["sd15", "sdxl"]
         by_name = {model["name"]: model for model in body["models"]}
         supported = by_name["v1-5-pruned-emaonly.safetensors"]
         assert supported["supported"] is True
@@ -50,10 +51,13 @@ async def test_models_lists_supported_and_default(settings: Settings) -> None:
         assert supported["display_name"] == "Stable Diffusion 1.5 (base)"
         assert supported["recommended"] is False
         assert supported["license"] == "CreativeML OpenRAIL-M"
-        unsupported = by_name["sdxl_model.safetensors"]
+        sdxl = by_name["sdxl_model.safetensors"]
+        assert sdxl["supported"] is True
+        assert sdxl["family"] == "sdxl"
+        unsupported = by_name["flux1_dev.safetensors"]
         assert unsupported["supported"] is False
-        assert unsupported["family"] == "sdxl"
-        assert "SDXL" in unsupported["reason"]
+        assert unsupported["family"] == "flux"
+        assert "FLUX" in unsupported["reason"]
 
 
 async def test_offline_engine_blocks_generation(settings: Settings) -> None:
@@ -92,10 +96,10 @@ async def test_unknown_and_unsupported_models_are_rejected(settings: Settings) -
         assert "não está disponível" in unknown.json()["detail"]
 
         unsupported = await client.post(
-            "/api/generations", json={**VALID_PAYLOAD, "model": "sdxl_model.safetensors"}
+            "/api/generations", json={**VALID_PAYLOAD, "model": "flux1_dev.safetensors"}
         )
         assert unsupported.status_code == 422
-        assert "SDXL" in unsupported.json()["detail"]
+        assert "FLUX" in unsupported.json()["detail"]
 
 
 @pytest.mark.parametrize(
@@ -117,7 +121,7 @@ async def test_unknown_and_unsupported_models_are_rejected(settings: Settings) -
         ({"steps": 61}, "steps devem estar"),
         ({"cfg": 0.5}, "CFG deve estar"),
         ({"cfg": 25}, "CFG deve estar"),
-        ({"mode": "img2img"}, "Modo de geração"),
+        ({"mode": "inpaint"}, "Modo de geração"),
     ],
 )
 async def test_validation_errors(

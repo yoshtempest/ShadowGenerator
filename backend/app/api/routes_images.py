@@ -10,8 +10,8 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_session, get_state
 from app.db_models import Image
-from app.exceptions import NotFoundError
-from app.schemas import ImageListOut, ImageOut
+from app.exceptions import EngineUnavailableError, NotFoundError
+from app.schemas import GenerationOut, ImageListOut, ImageOut, UpscaleImageRequest
 from app.state import AppState
 
 router = APIRouter(prefix="/api/images", tags=["imagens"])
@@ -100,6 +100,25 @@ async def download_image(
         filename=download_name,
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.post(
+    "/{image_id}/upscale",
+    response_model=GenerationOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def upscale_image(
+    image_id: str,
+    payload: UpscaleImageRequest | None = None,
+    state: AppState = Depends(get_state),
+) -> GenerationOut:
+    engine_status = await state.queue.check_engine_health()
+    if not engine_status.online:
+        raise EngineUnavailableError(
+            "O motor de geração (ComfyUI) está offline. "
+            f"Inicie o ComfyUI em {state.settings.comfyui_url} e tente novamente."
+        )
+    return await state.queue.enqueue_upscale(image_id, payload or UpscaleImageRequest())
 
 
 @router.delete("/{image_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -66,10 +66,17 @@ class GenerationSpec:
     loras: tuple[LoraConfig, ...] = ()
     hires_fix: bool = False
     hires_scale: float = 1.5
-    hires_denoise: float = 0.45
+    hires_denoise: float = 0.38
     hires_steps: int = 12
+    hires_mode: str = "auto"  # "auto" | "pixel" | "latent"
+    detail_enhance: str = "off"  # "off" | "subtle" | "strong"
     upscale_factor: int = 0
     upscaler: str | None = None
+    hires_upscaler: str | None = None
+    # img2img / upscale sob demanda
+    source_image_name: str | None = None
+    denoise: float = 1.0
+    refine: bool = False
     tiled_vae: bool = False
     vae_tile_size: int = VAE_TILE_SIZE
     vae_tile_overlap: int = VAE_TILE_OVERLAP
@@ -123,6 +130,10 @@ class Engine(ABC):
     async def free_memory(self) -> None:
         """Libera caches intermediários de memória no motor quando suportado."""
         return None
+
+    async def upload_image(self, data: bytes, filename: str) -> str:
+        """Envia uma imagem de entrada para o motor (img2img/upscale) e retorna o nome."""
+        return filename
 
 
 def is_cancelled(cancel_event: asyncio.Event | None) -> bool:

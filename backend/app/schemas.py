@@ -13,11 +13,14 @@ from app.constants import (
     DEFAULT_CFG,
     DEFAULT_CLIP_SKIP,
     DEFAULT_COUNT,
+    DEFAULT_DETAIL_ENHANCE,
     DEFAULT_HEIGHT,
     DEFAULT_HIRES_DENOISE,
     DEFAULT_HIRES_FIX,
+    DEFAULT_HIRES_MODE,
     DEFAULT_HIRES_SCALE,
     DEFAULT_HIRES_STEPS,
+    DEFAULT_IMG2IMG_DENOISE,
     DEFAULT_LORA_STRENGTH,
     DEFAULT_SAMPLER,
     DEFAULT_SCHEDULER,
@@ -34,6 +37,7 @@ from app.constants import (
     MAX_HIRES_DENOISE,
     MAX_HIRES_SCALE,
     MAX_IMAGES_PER_JOB,
+    MAX_IMG2IMG_DENOISE,
     MAX_LORA_STRENGTH,
     MAX_LORAS_PER_JOB,
     MAX_NEGATIVE_PROMPT_LENGTH,
@@ -47,9 +51,12 @@ from app.constants import (
     MIN_DIMENSION,
     MIN_HIRES_DENOISE,
     MIN_HIRES_SCALE,
+    MIN_IMG2IMG_DENOISE,
     MIN_SEED,
     MIN_STEPS,
     RANDOM_SEED,
+    SUPPORTED_DETAIL_ENHANCE,
+    SUPPORTED_HIRES_MODES,
     SUPPORTED_MODES,
     SUPPORTED_SAMPLERS,
     SUPPORTED_SCHEDULERS,
@@ -181,6 +188,26 @@ class GenerationRequest(BaseModel):
     hires_steps: int = Field(
         default=DEFAULT_HIRES_STEPS, description="Passos da segunda passada."
     )
+    hires_mode: str = Field(
+        default=DEFAULT_HIRES_MODE,
+        description="Modo do Hires fix: 'auto' (pixel-space com upscaler), 'pixel' ou 'latent'.",
+    )
+    detail_enhance: str = Field(
+        default=DEFAULT_DETAIL_ENHANCE,
+        description="Realce de detalhes: 'off', 'subtle' (FreeU+RescaleCFG) ou 'strong' (+PAG).",
+    )
+    sharpen: bool = Field(
+        default=False,
+        description="Aplica Unsharp Mask muito sutil pós-geração para compensar reamostragem.",
+    )
+    source_image_id: str | None = Field(
+        default=None,
+        description="ID de imagem existente usada como base quando mode='img2img'.",
+    )
+    denoise: float = Field(
+        default=DEFAULT_IMG2IMG_DENOISE,
+        description="Força de alteração no modo img2img (0,15 a 0,9).",
+    )
     upscale_factor: int = Field(
         default=DEFAULT_UPSCALE_FACTOR, description="Upscale opcional com modelo (0, 2 ou 4)."
     )
@@ -227,9 +254,51 @@ class GenerationRequest(BaseModel):
     @field_validator("mode")
     @classmethod
     def _validate_mode(cls, value: str) -> str:
-        if value not in SUPPORTED_MODES:
-            raise ValueError("Modo de geração não suportado nesta versão.")
+        if value not in SUPPORTED_MODES or value == "upscale":
+            raise ValueError(
+                "Modo de geração não suportado nesta rota. Use 'txt2img' ou 'img2img'."
+            )
         return value
+
+    @field_validator("hires_mode")
+    @classmethod
+    def _validate_hires_mode(cls, value: str) -> str:
+        normalized = (value or DEFAULT_HIRES_MODE).strip().lower()
+        if normalized not in SUPPORTED_HIRES_MODES:
+            allowed = ", ".join(SUPPORTED_HIRES_MODES)
+            raise ValueError(f"Modo do Hires fix inválido. Use: {allowed}.")
+        return normalized
+
+    @field_validator("detail_enhance")
+    @classmethod
+    def _validate_detail_enhance(cls, value: str) -> str:
+        normalized = (value or DEFAULT_DETAIL_ENHANCE).strip().lower()
+        if normalized not in SUPPORTED_DETAIL_ENHANCE:
+            allowed = ", ".join(SUPPORTED_DETAIL_ENHANCE)
+            raise ValueError(f"Realce de detalhes inválido. Use: {allowed}.")
+        return normalized
+
+    @field_validator("denoise")
+    @classmethod
+    def _validate_denoise(cls, value: float) -> float:
+        if not math.isfinite(value) or not MIN_IMG2IMG_DENOISE <= value <= MAX_IMG2IMG_DENOISE:
+            raise ValueError(
+                f"O denoise do img2img deve estar entre {MIN_IMG2IMG_DENOISE:g} e "
+                f"{MAX_IMG2IMG_DENOISE:g}."
+            )
+        return round(float(value), 2)
+
+    @field_validator("source_image_id")
+    @classmethod
+    def _validate_source_image_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > 64:
+            raise ValueError("ID da imagem de origem inválido.")
+        return cleaned
 
     @field_validator("sampler")
     @classmethod
@@ -374,6 +443,8 @@ class GenerationRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_pixels(self) -> GenerationRequest:
+        if self.mode == "img2img" and not self.source_image_id:
+            raise ValueError("O modo img2img exige o campo source_image_id.")
         if self.width * self.height > MAX_PIXELS:
             max_pixels = f"{MAX_PIXELS:,}".replace(",", ".")
             raise ValueError(
@@ -409,6 +480,49 @@ def _validate_dimension(value: int, label: str) -> int:
     if value % DIMENSION_STEP != 0:
         raise ValueError(f"{label} deve ser múltipla de {DIMENSION_STEP} pixels.")
     return value
+
+
+class UpscaleImageRequest(BaseModel):
+    """Solicitação de aprimoramento HD (upscale 2x/4x sob demanda) de uma imagem existente."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    upscale_factor: int = Field(default=2, description="Fator de ampliação (2 ou 4).")
+    upscaler: str | None = Field(
+        default=None, description="Upscaler específico em models/upscale_models (opcional)."
+    )
+    refine: bool = Field(
+        default=False,
+        description="Executa um refino leve de difusão pós-upscale para micro-detalhes.",
+    )
+    denoise: float = Field(
+        default=0.28, description="Força do refino leve quando refine=true (0,15 a 0,55)."
+    )
+    steps: int = Field(default=10, description="Passos do refino leve quando refine=true (4 a 20).")
+    sharpen: bool = Field(
+        default=True, description="Aplica nitidez sutil final após redução Lanczos."
+    )
+
+    @field_validator("upscale_factor")
+    @classmethod
+    def _validate_factor(cls, value: int) -> int:
+        if value not in (2, 4):
+            raise ValueError("O fator de upscale sob demanda deve ser 2 ou 4.")
+        return value
+
+    @field_validator("denoise")
+    @classmethod
+    def _validate_refine_denoise(cls, value: float) -> float:
+        if not math.isfinite(value) or not 0.15 <= value <= 0.55:
+            raise ValueError("O denoise do refino HD deve estar entre 0,15 e 0,55.")
+        return round(float(value), 2)
+
+    @field_validator("steps")
+    @classmethod
+    def _validate_refine_steps(cls, value: int) -> int:
+        if not 4 <= value <= 20:
+            raise ValueError("Os passos do refino HD devem estar entre 4 e 20.")
+        return value
 
 
 class LoraOut(BaseModel):
@@ -448,6 +562,9 @@ def _generation_params(generation: Generation) -> dict[str, Any]:
     if not isinstance(stage, str) or not stage:
         stage = _default_stage_for_status(generation.status)
     metrics = params.get("metrics") if isinstance(params.get("metrics"), dict) else None
+    source_image_id = params.get("source_image_id")
+    if not isinstance(source_image_id, str) or not source_image_id:
+        source_image_id = None
     return {
         "style": str(params.get("style", "none")),
         "original_prompt": str(params.get("original_prompt", generation.prompt)),
@@ -458,6 +575,12 @@ def _generation_params(generation: Generation) -> dict[str, Any]:
         "hires_scale": float(params.get("hires_scale", DEFAULT_HIRES_SCALE)),
         "hires_denoise": float(params.get("hires_denoise", DEFAULT_HIRES_DENOISE)),
         "hires_steps": int(params.get("hires_steps", DEFAULT_HIRES_STEPS)),
+        "hires_mode": str(params.get("hires_mode", "latent")),
+        "detail_enhance": str(params.get("detail_enhance", DEFAULT_DETAIL_ENHANCE)),
+        "sharpen": bool(params.get("sharpen", False)),
+        "denoise": float(params.get("denoise", 1.0)),
+        "source_image_id": source_image_id,
+        "source_image_url": f"/api/images/{source_image_id}/file" if source_image_id else None,
         "upscale_factor": int(params.get("upscale_factor", 0)),
         "upscaler": params.get("upscaler"),
         "loras": loras,
@@ -497,6 +620,12 @@ class ImageOut(BaseModel):
     hires_scale: float
     hires_denoise: float
     hires_steps: int
+    hires_mode: str = "latent"
+    detail_enhance: str = "off"
+    sharpen: bool = False
+    denoise: float = 1.0
+    source_image_id: str | None = None
+    source_image_url: str | None = None
     upscale_factor: int
     upscaler: str | None
     loras: list[LoraOut] = Field(default_factory=list)
@@ -537,6 +666,12 @@ class ImageOut(BaseModel):
             hires_scale=meta["hires_scale"],
             hires_denoise=meta["hires_denoise"],
             hires_steps=meta["hires_steps"],
+            hires_mode=meta["hires_mode"],
+            detail_enhance=meta["detail_enhance"],
+            sharpen=meta["sharpen"],
+            denoise=meta["denoise"],
+            source_image_id=meta["source_image_id"],
+            source_image_url=meta["source_image_url"],
             upscale_factor=meta["upscale_factor"],
             upscaler=meta["upscaler"],
             loras=meta["loras"],
@@ -579,6 +714,12 @@ class GenerationOut(BaseModel):
     hires_scale: float
     hires_denoise: float
     hires_steps: int
+    hires_mode: str = "latent"
+    detail_enhance: str = "off"
+    sharpen: bool = False
+    denoise: float = 1.0
+    source_image_id: str | None = None
+    source_image_url: str | None = None
     upscale_factor: int
     upscaler: str | None
     loras: list[LoraOut] = Field(default_factory=list)
@@ -629,6 +770,12 @@ class GenerationOut(BaseModel):
             hires_scale=meta["hires_scale"],
             hires_denoise=meta["hires_denoise"],
             hires_steps=meta["hires_steps"],
+            hires_mode=meta["hires_mode"],
+            detail_enhance=meta["detail_enhance"],
+            sharpen=meta["sharpen"],
+            denoise=meta["denoise"],
+            source_image_id=meta["source_image_id"],
+            source_image_url=meta["source_image_url"],
             upscale_factor=meta["upscale_factor"],
             upscaler=meta["upscaler"],
             loras=meta["loras"],
@@ -671,6 +818,7 @@ class ModelInfoOut(BaseModel):
     description: str | None = None
     license: str | None = None
     recommended: bool = False
+    is_fast_model: bool = False
 
 
 class AssetInfoOut(BaseModel):
@@ -698,6 +846,7 @@ class ModelListOut(BaseModel):
     vaes: list[AssetInfoOut] = Field(default_factory=list)
     upscalers: list[AssetInfoOut] = Field(default_factory=list)
     loras: list[AssetInfoOut] = Field(default_factory=list)
+    embeddings: list[AssetInfoOut] = Field(default_factory=list)
     default_vae: str | None = None
     default_upscaler: str | None = None
     styles: list[StylePresetOut] = Field(default_factory=list)

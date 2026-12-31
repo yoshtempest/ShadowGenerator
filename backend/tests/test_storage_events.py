@@ -45,8 +45,8 @@ def test_storage_saves_original_bytes_and_thumbnail(tmp_path: Path) -> None:
     with PILImage.open(settings.thumbnails_dir / "img-1.webp") as thumbnail:
         assert thumbnail.format == "WEBP"
         assert thumbnail.mode == "RGB"
-        assert max(thumbnail.size) <= 512
-        assert thumbnail.size == (512, 341)
+        assert max(thumbnail.size) <= 640
+        assert thumbnail.size == (640, 427)
 
     storage.delete_files(stored.filename, stored.thumbnail_filename)
     assert not (settings.images_dir / "img-1.png").exists()

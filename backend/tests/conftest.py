@@ -142,6 +142,7 @@ def models_dir(tmp_path: Path) -> Path:
     directory.mkdir()
     (directory / "v1-5-pruned-emaonly.safetensors").write_bytes(b"fake-sd15-weights")
     (directory / "sdxl_model.safetensors").write_bytes(b"fake-sdxl-weights")
+    (directory / "flux1_dev.safetensors").write_bytes(b"fake-flux-weights")
     return directory
 
 

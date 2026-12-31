@@ -64,7 +64,7 @@ def test_detect_model_family(filename: str, expected: str) -> None:
 def test_catalog_scan_resolve_and_default(tmp_path: Path) -> None:
     models_dir = tmp_path / "models"
     (models_dir / "sub").mkdir(parents=True)
-    (models_dir / "aaa_sdxl.safetensors").write_bytes(b"xl")
+    (models_dir / "aaa_flux.safetensors").write_bytes(b"flux")
     (models_dir / "v1-5-pruned-emaonly.safetensors").write_bytes(b"sd15")
     (models_dir / "sub" / "custom-model.ckpt").write_bytes(b"nested")
     (models_dir / "notes.txt").write_text("não é modelo")
@@ -88,8 +88,8 @@ def test_catalog_scan_resolve_and_default(tmp_path: Path) -> None:
     with pytest.raises(UnknownModelError):
         catalog.resolve("nao-existe.safetensors")
     with pytest.raises(UnsupportedModelError):
-        catalog.resolve("aaa_sdxl.safetensors")
-    assert catalog.find("aaa_sdxl.safetensors") is not None
+        catalog.resolve("aaa_flux.safetensors")
+    assert catalog.find("aaa_flux.safetensors") is not None
     assert catalog.find("nao-existe") is None
 
 
@@ -162,11 +162,14 @@ def test_workflow_registry_resolves_supported_modes_and_families() -> None:
     template = workflow_registry.resolve("txt2img", "sd15")
     assert template is not None
     assert template.name == "sd15_txt2img"
-    assert workflow_registry.resolve("txt2img", "sdxl") is None
+    sdxl_template = workflow_registry.resolve("txt2img", "sdxl")
+    assert sdxl_template is not None
+    assert sdxl_template.name == "sdxl_txt2img"
     assert workflow_registry.resolve("txt2img", "flux") is None
-    assert workflow_registry.resolve("img2img", "sd15") is None
-    assert workflow_registry.supported_families("txt2img") == frozenset({"sd15"})
-    assert workflow_registry.supported_families("img2img") == frozenset()
+    assert workflow_registry.resolve("img2img", "sd15") is not None
+    assert workflow_registry.resolve("upscale", "sd15") is not None
+    assert workflow_registry.supported_families("txt2img") == frozenset({"sd15", "sdxl"})
+    assert workflow_registry.supported_families("img2img") == frozenset({"sd15", "sdxl"})
 
 
 @pytest.mark.parametrize(

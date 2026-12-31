@@ -211,6 +211,34 @@ class ComfyClient:
         except httpx.HTTPError as exc:
             logger.debug("Não foi possível liberar cache intermediário no ComfyUI: %s", exc)
 
+    async def upload_image(self, data: bytes, filename: str) -> str:
+        """Envia imagem de entrada para /api/upload/image (img2img e upscale sob demanda)."""
+        http = self._ensure_http()
+        try:
+            response = await http.post(
+                "/api/upload/image",
+                files={"image": (filename, data, "image/png")},
+                data={"type": "input", "overwrite": "true"},
+                timeout=15.0,
+            )
+        except httpx.HTTPError as exc:
+            raise EngineUnavailableError(
+                "Falha ao enviar a imagem de origem para o ComfyUI."
+            ) from exc
+        if response.status_code >= 400:
+            raise EngineError(
+                f"O ComfyUI recusou o envio da imagem de origem (HTTP {response.status_code})."
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            return filename
+        name = payload.get("name") if isinstance(payload, dict) else None
+        subfolder = payload.get("subfolder") if isinstance(payload, dict) else ""
+        if name and subfolder:
+            return f"{subfolder}/{name}"
+        return str(name or filename)
+
     def _format_prompt_error(self, response: httpx.Response) -> str:
         try:
             payload = response.json()

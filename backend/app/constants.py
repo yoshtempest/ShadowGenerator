@@ -62,10 +62,25 @@ DEFAULT_HIRES_SCALE = 1.5
 LOW_PROFILE_MAX_HIRES_SCALE_LARGE_BASE = 1.5
 MIN_HIRES_DENOISE = 0.2
 MAX_HIRES_DENOISE = 0.8
-DEFAULT_HIRES_DENOISE = 0.45
+DEFAULT_HIRES_DENOISE = 0.38
 DEFAULT_HIRES_STEPS = 12
 LOW_PROFILE_MAX_HIRES_STEPS = 15
 DEFAULT_HIRES_FIX = False
+SUPPORTED_HIRES_MODES = ("auto", "pixel", "latent")
+DEFAULT_HIRES_MODE = "auto"
+
+# Realce de detalhes nativo do ComfyUI (FreeU_V2, RescaleCFG e PAG).
+SUPPORTED_DETAIL_ENHANCE = ("off", "subtle", "strong")
+DEFAULT_DETAIL_ENHANCE = "off"
+
+# img2img / refino de imagem existente.
+MIN_IMG2IMG_DENOISE = 0.15
+MAX_IMG2IMG_DENOISE = 0.9
+DEFAULT_IMG2IMG_DENOISE = 0.38
+
+# Upscale sob demanda (sem difusão pesada em paralelo, seguro até 2048 px no perfil low).
+STANDALONE_UPSCALE_MAX_DIMENSION_LOW = 2048
+STANDALONE_UPSCALE_MAX_PIXELS_LOW = 2048 * 1536  # ~3,15 MP (ex.: 1536x2048 ou 1760x1760)
 
 # Orçamento combinado de passos (base + hires).
 MAX_TOTAL_STEPS = 60
@@ -104,5 +119,5 @@ DEFAULT_LORA_STRENGTH = 0.8
 EMBEDDED_VAE = "embedded"
 AUTO_VAE = "auto"
 
-SUPPORTED_MODEL_FAMILIES = frozenset({"sd15"})
-SUPPORTED_MODES = frozenset({"txt2img"})
+SUPPORTED_MODEL_FAMILIES = frozenset({"sd15", "sdxl"})
+SUPPORTED_MODES = frozenset({"txt2img", "img2img", "upscale"})

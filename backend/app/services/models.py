@@ -1,4 +1,4 @@
-"""Catálogo de checkpoints, VAEs, upscalers e LoRAs na pasta de modelos do ComfyUI."""
+"""Catálogo de checkpoints, VAEs, upscalers, LoRAs e embeddings do ComfyUI."""
 
 from __future__ import annotations
 
@@ -22,9 +22,11 @@ logger = logging.getLogger(__name__)
 
 MODEL_EXTENSIONS = frozenset({".safetensors", ".ckpt", ".pt", ".pth"})
 ASSET_EXTENSIONS = frozenset({".safetensors", ".ckpt", ".pt", ".pth"})
+EMBEDDING_EXTENSIONS = frozenset({".safetensors", ".pt", ".bin", ".ckpt"})
 
 _XL_NAME_TOKENS = frozenset({"sdxl", "xl", "pony", "illustrious", "noobai", "sd_xl", "sdxl1"})
 _SD3_NAME_TOKENS = frozenset({"sd3", "sd35", "sd3.5"})
+_FAST_MODEL_TOKENS = frozenset({"lightning", "turbo", "hyper", "lcm", "dmd2"})
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,27 @@ CURATED_MODELS: dict[str, CuratedAsset] = {
         recommended=True,
         priority=9,
     ),
+    "RealVisXL_V4.0_Lightning.safetensors": CuratedAsset(
+        display_name="RealVisXL V4.0 Lightning (SDXL)",
+        description="SDXL fotorrealista nativo em 1024px (4–6 passos, CFG 2).",
+        license="CreativeML OpenRAIL++-M",
+        recommended=True,
+        priority=8,
+    ),
+    "DreamShaperXL_Lightning.safetensors": CuratedAsset(
+        display_name="DreamShaper XL Lightning (SDXL)",
+        description="SDXL versátil nativo em 1024px (4–6 passos, CFG 2).",
+        license="CreativeML OpenRAIL++-M",
+        recommended=True,
+        priority=8,
+    ),
+    "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors": CuratedAsset(
+        display_name="Juggernaut XL v9 (SDXL)",
+        description="SDXL fotográfico e cinematográfico em 1024px.",
+        license="CreativeML OpenRAIL++-M",
+        recommended=False,
+        priority=7,
+    ),
     "v1-5-pruned-emaonly.safetensors": CuratedAsset(
         display_name="Stable Diffusion 1.5 (base)",
         description="Checkpoint original de pesquisa; útil para comparação.",
@@ -63,25 +86,77 @@ CURATED_MODELS: dict[str, CuratedAsset] = {
 
 CURATED_VAES: dict[str, CuratedAsset] = {
     "vae-ft-mse-840000-ema-pruned.safetensors": CuratedAsset(
-        display_name="VAE MSE 840000 (recomendado)",
-        description="VAE oficial afinado no MSE: melhora cor, contraste e rostos.",
+        display_name="VAE MSE 840000 (recomendado SD 1.5)",
+        description="VAE oficial afinado no MSE: melhora cor, contraste e rostos no SD 1.5.",
         license="CreativeML OpenRAIL-M",
         recommended=True,
         priority=10,
     ),
+    "sdxl_vae_fp16_fix.safetensors": CuratedAsset(
+        display_name="SDXL VAE fp16-fix (recomendado SDXL)",
+        description="VAE SDXL corrigido para evitar NaN/imagens pretas em fp16.",
+        license="CreativeML OpenRAIL++-M",
+        recommended=True,
+        priority=9,
+    ),
+    "sdxl-vae-fp16-fix.safetensors": CuratedAsset(
+        display_name="SDXL VAE fp16-fix (recomendado SDXL)",
+        description="VAE SDXL corrigido para evitar NaN/imagens pretas em fp16.",
+        license="CreativeML OpenRAIL++-M",
+        recommended=True,
+        priority=9,
+    ),
 }
 
 CURATED_UPSCALERS: dict[str, CuratedAsset] = {
+    "RealESRGAN_x2plus.pth": CuratedAsset(
+        display_name="Real-ESRGAN x2plus (2× rápido)",
+        description="Upscale 2× leve e nítido para fotografia e Pixel-Space Hires.",
+        license="BSD-3-Clause (Real-ESRGAN)",
+        recommended=True,
+        priority=12,
+    ),
+    "RealESRGAN_x4plus_anime_6B.pth": CuratedAsset(
+        display_name="Real-ESRGAN Anime 6B (rápido)",
+        description="Ultra rápido (17 MB) e preserva traço limpo em anime e ilustrações.",
+        license="BSD-3-Clause (Real-ESRGAN)",
+        recommended=True,
+        priority=11,
+    ),
+    "4x-UltraSharp.pth": CuratedAsset(
+        display_name="4x-UltraSharp",
+        description="Alta nitidez de borda para ilustrações, fantasia e arte digital.",
+        license="CreativeML OpenRAIL-M",
+        recommended=False,
+        priority=10,
+    ),
     "RealESRGAN_x4plus.pth": CuratedAsset(
         display_name="Real-ESRGAN x4plus",
         description="Upscale 4× para fotografia e uso geral.",
         license="BSD-3-Clause (Real-ESRGAN)",
         recommended=True,
+        priority=9,
+    ),
+}
+
+CURATED_EMBEDDINGS: dict[str, CuratedAsset] = {
+    "FastNegativeV2.pt": CuratedAsset(
+        display_name="FastNegativeV2",
+        description="Embedding negativo compacto para SD 1.5; melhora nitidez e mãos.",
+        license="CreativeML OpenRAIL-M",
+        recommended=True,
         priority=10,
     ),
-    "4x-UltraSharp.pth": CuratedAsset(
-        display_name="4x-UltraSharp",
-        description="Upscale 4× para ilustrações, fantasia e arte digital.",
+    "EasyNegative.safetensors": CuratedAsset(
+        display_name="EasyNegative",
+        description="Embedding negativo clássico para anime e ilustração SD 1.5.",
+        license="CreativeML OpenRAIL-M",
+        recommended=True,
+        priority=9,
+    ),
+    "bad-hands-5.pt": CuratedAsset(
+        display_name="bad-hands-5",
+        description="Embedding focado em corrigir mãos e dedos no SD 1.5.",
         license="CreativeML OpenRAIL-M",
         recommended=False,
         priority=8,
@@ -111,6 +186,18 @@ def detect_model_family(filename: str) -> str:
     ):
         return ModelFamily.SDXL.value
     return ModelFamily.SD15.value
+
+
+def detect_fast_model(filename: str) -> bool:
+    """Detecta checkpoints destilados rápidos (Lightning, Turbo, Hyper, LCM, DMD2)."""
+    stem = Path(filename).stem.lower()
+    tokens = {token for token in re.split(r"[^a-z0-9]+", stem) if token}
+    return bool(tokens & _FAST_MODEL_TOKENS)
+
+
+def is_sdxl_vae(filename: str) -> bool:
+    stem = Path(filename).stem.lower()
+    return "sdxl" in stem or "xl_" in stem or "_xl" in stem or stem.startswith("xl")
 
 
 def display_name_for(filename: str) -> str:
@@ -159,11 +246,18 @@ class ModelCatalog:
     def lora_dir(self) -> Path:
         return self.assets_root / "loras"
 
+    @property
+    def embeddings_dir(self) -> Path:
+        return self.assets_root / "embeddings"
+
     def _scan_assets(
-        self, directory: Path, curated: dict[str, CuratedAsset]
+        self,
+        directory: Path,
+        curated: dict[str, CuratedAsset],
+        extensions: frozenset[str] = ASSET_EXTENSIONS,
     ) -> list[AssetInfoOut]:
         assets: list[AssetInfoOut] = []
-        for name, path in _scan_names(directory, ASSET_EXTENSIONS):
+        for name, path in _scan_names(directory, extensions):
             try:
                 size_bytes = path.stat().st_size
             except OSError:
@@ -203,26 +297,43 @@ class ModelCatalog:
     def list_loras(self) -> list[AssetInfoOut]:
         return self._scan_assets(self.lora_dir, {})
 
+    def list_embeddings(self) -> list[AssetInfoOut]:
+        return self._scan_assets(self.embeddings_dir, CURATED_EMBEDDINGS, EMBEDDING_EXTENSIONS)
+
     def default_vae(self) -> str | None:
         vaes = self.list_vaes()
         if not vaes:
             return None
-        return vaes[0].name
+        sd15_vaes = [item for item in vaes if not is_sdxl_vae(item.name)]
+        return sd15_vaes[0].name if sd15_vaes else vaes[0].name
 
-    def default_upscaler(self) -> str | None:
+    def default_upscaler(self, *, style: str | None = None) -> str | None:
         upscalers = self.list_upscalers()
         if not upscalers:
             return None
+        by_basename = {Path(item.name).name.lower(): item.name for item in upscalers}
+        if style == "anime":
+            for candidate in ("realesrgan_x4plus_anime_6b.pth", "2x-animesharp.pth"):
+                if candidate in by_basename:
+                    return by_basename[candidate]
+        if style in ("fantasy", "digital_art"):
+            for candidate in ("4x-ultrasharp.pth", "realesrgan_x2plus.pth"):
+                if candidate in by_basename:
+                    return by_basename[candidate]
         return upscalers[0].name
 
-    def resolve_vae(self, requested: str) -> str:
+    def resolve_vae(self, requested: str, *, model_family: str = "sd15") -> str:
         """Resolve 'auto'/'embedded' ou valida um arquivo em models/vae."""
         value = (requested or "auto").strip()
         if value == "embedded":
             return EMBEDDED_VAE
         available = self.list_vaes()
         if value in ("", "auto"):
-            return available[0].name if available else EMBEDDED_VAE
+            if model_family == ModelFamily.SDXL.value:
+                sdxl_vaes = [item for item in available if is_sdxl_vae(item.name)]
+                return sdxl_vaes[0].name if sdxl_vaes else EMBEDDED_VAE
+            sd15_vaes = [item for item in available if not is_sdxl_vae(item.name)]
+            return sd15_vaes[0].name if sd15_vaes else EMBEDDED_VAE
         if not any(item.name == value for item in available):
             raise UnknownAssetError(
                 f"O VAE '{value}' não está instalado em {self.vae_dir}. "
@@ -230,7 +341,7 @@ class ModelCatalog:
             )
         return value
 
-    def resolve_upscaler(self, requested: str | None) -> str:
+    def resolve_upscaler(self, requested: str | None, *, style: str | None = None) -> str:
         available = self.list_upscalers()
         if requested:
             if not any(item.name == requested for item in available):
@@ -238,12 +349,13 @@ class ModelCatalog:
                     f"O upscaler '{requested}' não está instalado em {self.upscale_dir}."
                 )
             return requested
-        if not available:
+        picked = self.default_upscaler(style=style)
+        if not picked:
             raise AssetNotInstalledError(
                 "Nenhum modelo de upscale instalado em models/upscale_models. "
                 "Rode ./scripts/download_models.sh ou desative o upscale."
             )
-        return available[0].name
+        return picked
 
     def validate_loras(self, names: list[str]) -> None:
         if not names:
@@ -279,7 +391,7 @@ class ModelCatalog:
             if not supported:
                 reason = (
                     f"Modelos da família {family.upper()} ainda não são suportados nesta "
-                    "versão. Use um checkpoint Stable Diffusion 1.5."
+                    "versão. Use um checkpoint Stable Diffusion 1.5 ou SDXL."
                 )
             curated = CURATED_MODELS.get(path.name) or CURATED_MODELS.get(name)
             models.append(
@@ -293,6 +405,7 @@ class ModelCatalog:
                     description=curated.description if curated else None,
                     license=curated.license if curated else None,
                     recommended=bool(curated and curated.recommended),
+                    is_fast_model=detect_fast_model(name),
                 )
             )
         default = self._pick_default(models)
@@ -324,12 +437,15 @@ class ModelCatalog:
         supported = [model for model in models if model.supported]
         if not supported:
             return min(models, key=lambda model: model.name.lower()).name
-        # Prefere finetunes curados recomendados; o checkpoint base fica como comparação.
-        def rank(model: ModelInfoOut) -> tuple[int, int, str, str]:
+
+        def rank(model: ModelInfoOut) -> tuple[int, int, int, bool, str]:
             curated = CURATED_MODELS.get(Path(model.name).name)
             priority = curated.priority if curated else 0
+            # Prefere SD 1.5 curado como padrão inicial em 6 GB VRAM (mais leve), depois SDXL.
+            family_rank = 0 if model.family == ModelFamily.SD15.value else 1
             return (
                 0 if model.recommended else 1,
+                family_rank,
                 -priority,
                 "/" in model.name,
                 model.name.lower(),

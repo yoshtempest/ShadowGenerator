@@ -345,4 +345,4 @@ def test_comfy_engine_combines_hires_progress_and_metadata(tmp_path: Path) -> No
     assert meta["loras"] == [
         {"name": "style.safetensors", "strength_model": 0.7, "strength_clip": 0.6}
     ]
-    assert meta["workflow_version"] == "sd15_txt2img@3"
+    assert meta["workflow_version"] == "sd15_txt2img@4"

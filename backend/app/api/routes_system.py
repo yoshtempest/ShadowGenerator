@@ -63,6 +63,7 @@ async def list_models(state: AppState = Depends(get_state)) -> ModelListOut:
         vaes=state.catalog.list_vaes(),
         upscalers=state.catalog.list_upscalers(),
         loras=state.catalog.list_loras(),
+        embeddings=state.catalog.list_embeddings(),
         default_vae=state.catalog.default_vae(),
         default_upscaler=state.catalog.default_upscaler(),
         styles=[
