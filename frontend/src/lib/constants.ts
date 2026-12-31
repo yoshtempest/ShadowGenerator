@@ -39,9 +39,12 @@ export const LIMITS = {
   defaultHiresScale: 1.5,
   minHiresDenoise: 0.2,
   maxHiresDenoise: 0.8,
-  defaultHiresDenoise: 0.45,
+  defaultHiresDenoise: 0.38,
   defaultHiresSteps: 12,
   maxHiresSteps: 15,
+  minImg2ImgDenoise: 0.15,
+  maxImg2ImgDenoise: 0.9,
+  defaultImg2ImgDenoise: 0.38,
   maxTotalSteps: 50,
   warnTotalSteps: 45,
   upscaleFactors: [0, 2, 4] as const,
@@ -183,8 +186,20 @@ export interface QualityPreset {
 
 export const QUALITY_PRESETS: readonly QualityPreset[] = [
   { id: 'fast', label: 'Rápida', description: '20 passos, sem Hires (~15–25 s).' },
-  { id: 'standard', label: 'Padrão', description: '20 + 12 passos, Hires 1,5× (~45–60 s).' },
+  { id: 'standard', label: 'Padrão', description: '20 + 12 passos, Hires pixel 1,5× (~45–60 s).' },
   { id: 'max', label: 'Máxima', description: 'Hires 1,5× + upscale 2× (~2–3 min; uso eventual).' },
+];
+
+export const DETAIL_ENHANCE_OPTIONS: readonly SelectOption[] = [
+  { value: 'off', label: 'Desligado', hint: 'Saída padrão do modelo' },
+  { value: 'subtle', label: 'Suave (FreeU + RescaleCFG)', hint: 'Mais textura e contraste, custo 0 s' },
+  { value: 'strong', label: 'Forte (FreeU + PAG + RescaleCFG)', hint: 'Foco e definição extras (~+15% tempo)' },
+];
+
+export const HIRES_MODE_OPTIONS: readonly SelectOption[] = [
+  { value: 'auto', label: 'Automático (pixel-space)', hint: 'Usa upscaler + VAEEncodeTiled (mais nítido)' },
+  { value: 'pixel', label: 'Pixel-space (mais nítido)', hint: 'Amplia imagem antes do refino' },
+  { value: 'latent', label: 'Latente (clássico)', hint: 'Interpolação latente bislerp' },
 ];
 
 export const STATUS_LABELS: Record<GenerationStatus, string> = {

@@ -36,10 +36,23 @@ const STAGE_SHORT_NAMES: Record<string, string> = {
   saving: 'salvar',
 };
 
+const DETAIL_LABELS: Record<string, string> = {
+  off: 'Desligado',
+  subtle: 'Suave (FreeU + RescaleCFG)',
+  strong: 'Forte (FreeU + PAG + RescaleCFG)',
+};
+
+const HIRES_MODE_LABELS: Record<string, string> = {
+  pixel: 'pixel-space',
+  latent: 'latente',
+  auto: 'auto',
+};
+
 /** Metadados completos exibidos no Viewer e no Lightbox. */
 export function imageMetaItems(image: ImageOut): MetaItem[] {
   const baseWidth = image.base_width ?? image.width;
   const baseHeight = image.base_height ?? image.height;
+  const hiresModeText = image.hires_mode ? HIRES_MODE_LABELS[image.hires_mode] : null;
   const items: MetaItem[] = [
     { label: 'Modelo', value: shortModelName(image.model), title: image.model },
     {
@@ -69,10 +82,24 @@ export function imageMetaItems(image: ImageOut): MetaItem[] {
     {
       label: 'Hires fix',
       value: image.hires_fix
-        ? `${formatScale(image.hires_scale)}× · denoise ${formatDenoise(image.hires_denoise)} · ${image.hires_steps} passos`
+        ? `${formatScale(image.hires_scale)}×${hiresModeText ? ` (${hiresModeText})` : ''} · denoise ${formatDenoise(image.hires_denoise)} · ${image.hires_steps} passos`
         : 'Desligado',
     },
   ];
+  if (image.detail_enhance && image.detail_enhance !== 'off') {
+    items.push({
+      label: 'Realce',
+      value: DETAIL_LABELS[image.detail_enhance] ?? image.detail_enhance,
+    });
+  }
+  if (image.sharpen) {
+    items.push({ label: 'Nitidez final', value: 'Unsharp sutil' });
+  }
+  if (image.mode === 'img2img' && image.denoise != null) {
+    items.push({ label: 'Modo', value: `img2img (denoise ${formatDenoise(image.denoise)})` });
+  } else if (image.mode === 'upscale') {
+    items.push({ label: 'Modo', value: 'Aprimorar HD (upscale)' });
+  }
   if (image.upscale_factor > 0) {
     items.push({
       label: 'Upscale',

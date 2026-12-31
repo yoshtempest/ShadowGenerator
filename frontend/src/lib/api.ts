@@ -5,6 +5,7 @@ import type {
   HealthResponse,
   ImageListOut,
   ModelListOut,
+  UpscaleImageRequest,
 } from '../types';
 
 export class ApiError extends Error {
@@ -116,6 +117,16 @@ export function deleteGeneration(id: string): Promise<void> {
 
 export function deleteImage(id: string): Promise<void> {
   return request<void>(`/api/images/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function upscaleImage(
+  id: string,
+  payload: UpscaleImageRequest = {},
+): Promise<GenerationOut> {
+  return request<GenerationOut>(`/api/images/${encodeURIComponent(id)}/upscale`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export function errorMessage(error: unknown): string {

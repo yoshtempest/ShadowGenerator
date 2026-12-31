@@ -66,6 +66,7 @@ const SCHEDULERS = new Set(SCHEDULER_OPTIONS.map((item) => item.value));
 export function validateForm(
   form: ComposerForm,
   limits: ProfileLimits = DEFAULT_PROFILE_LIMITS,
+  modelFamily: string = 'sd15',
 ): FormErrors {
   const errors: FormErrors = {};
 
@@ -175,6 +176,28 @@ export function validateForm(
     errors.count = `Com upscale ativo no perfil 6 GB, gere no máximo ${limits.max_count_upscale} imagem por vez.`;
   } else if (form.hiresFix && form.count > limits.max_count_hires) {
     errors.count = `Com Hires fix ativo no perfil 6 GB, gere no máximo ${limits.max_count_hires} imagens por vez.`;
+  }
+
+  if (modelFamily === 'sdxl' && limits.profile === 'low') {
+    if (form.hiresFix) {
+      errors.hires =
+        'No perfil 6 GB, modelos SDXL já geram em alta resolução nativa (ex.: 1024 × 1024). Desative o Hires fix e use “Aprimorar HD” depois.';
+    } else if (form.upscaleFactor > 0) {
+      errors.hires =
+        'No perfil 6 GB, gere em SDXL sem upscale e clique em “Aprimorar HD (2×)” na imagem pronta.';
+    }
+    if (form.count > 1) {
+      errors.count = 'Com SDXL no perfil 6 GB, gere 1 imagem por vez.';
+    }
+  }
+
+  if (
+    form.mode === 'img2img' &&
+    (!Number.isFinite(form.denoise) ||
+      form.denoise < LIMITS.minImg2ImgDenoise ||
+      form.denoise > LIMITS.maxImg2ImgDenoise)
+  ) {
+    errors.hires = `O denoise do img2img deve estar entre ${LIMITS.minImg2ImgDenoise} e ${LIMITS.maxImg2ImgDenoise}.`;
   }
 
   if (form.loras.length > LIMITS.maxLoras) {

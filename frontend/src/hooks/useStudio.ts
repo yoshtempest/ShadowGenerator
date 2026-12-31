@@ -11,6 +11,7 @@ import {
   getModels,
   listGenerations,
   listImages,
+  upscaleImage,
 } from '../lib/api';
 import { GENERATIONS_PAGE_SIZE, IMAGES_PAGE_SIZE } from '../lib/constants';
 import {
@@ -26,6 +27,7 @@ import type {
   SocketStatus,
   StudioEvent,
   ToastMessage,
+  UpscaleImageRequest,
 } from '../types';
 import {
   actionForEvent,
@@ -60,6 +62,7 @@ export interface StudioController {
   loadMoreImages: () => Promise<void>;
   loadMoreGenerations: () => Promise<void>;
   submitGeneration: (payload: GenerationRequest) => Promise<GenerationOut | null>;
+  upscaleImageById: (id: string, payload?: UpscaleImageRequest) => Promise<GenerationOut | null>;
   cancelGeneration: (id: string) => Promise<boolean>;
   deleteImageById: (id: string) => Promise<boolean>;
   deleteGenerationById: (id: string) => Promise<boolean>;
@@ -361,6 +364,24 @@ export function useStudio(): StudioController {
     [applyGenerationFromServer, notify, refreshHealth],
   );
 
+  const upscaleImageById = useCallback(
+    async (id: string, payload: UpscaleImageRequest = {}): Promise<GenerationOut | null> => {
+      setSubmitting(true);
+      try {
+        const generation = await upscaleImage(id, payload);
+        applyGenerationFromServer(generation);
+        return generation;
+      } catch (error) {
+        notify('error', 'Não foi possível aprimorar a imagem', errorMessage(error));
+        if (error instanceof ApiError && error.status === 503) void refreshHealth();
+        return null;
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [applyGenerationFromServer, notify, refreshHealth],
+  );
+
   const cancelGenerationById = useCallback(
     async (id: string): Promise<boolean> => {
       if (cancellingRef.current) return false;
@@ -466,6 +487,7 @@ export function useStudio(): StudioController {
     loadMoreImages,
     loadMoreGenerations,
     submitGeneration,
+    upscaleImageById,
     cancelGeneration: cancelGenerationById,
     deleteImageById,
     deleteGenerationById,

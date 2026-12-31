@@ -11,7 +11,9 @@ import {
   CUSTOM_RESOLUTION_ID,
   DEFAULT_NEGATIVE_PROMPT,
   DEFAULT_PROFILE_LIMITS,
+  DETAIL_ENHANCE_OPTIONS,
   EMBEDDED_VAE,
+  HIRES_MODE_OPTIONS,
   LIMITS,
   PROMPT_EXAMPLES,
   QUALITY_PRESETS,
@@ -31,6 +33,8 @@ import {
   qualityPresetPatch,
   resolveDimensions,
   type ComposerForm,
+  type DetailEnhanceMode,
+  type HiresMode,
 } from '../../lib/form';
 import {
   familyLabel,
@@ -73,6 +77,7 @@ interface ComposerProps {
   vaes: AssetInfo[];
   upscalers: AssetInfo[];
   loras: AssetInfo[];
+  embeddings?: AssetInfo[];
   defaultVae: string | null;
   defaultUpscaler: string | null;
   engineOnline: boolean;
@@ -167,6 +172,7 @@ export function Composer({
   vaes,
   upscalers,
   loras,
+  embeddings = [],
   defaultVae,
   defaultUpscaler,
   engineOnline,
@@ -192,7 +198,12 @@ export function Composer({
     [supportedModels, form.model],
   );
 
-  const errors = useMemo(() => validateForm(form, limits), [form, limits]);
+  const selectedFamily = selectedModel?.family ?? 'sd15';
+  const isSdxl = selectedFamily === 'sdxl';
+  const errors = useMemo(
+    () => validateForm(form, limits, selectedFamily),
+    [form, limits, selectedFamily],
+  );
   const warnings = useMemo(() => getFormWarnings(form, limits), [form, limits]);
   const isCustom = form.resolutionId === CUSTOM_RESOLUTION_ID;
   const { width, height } = resolveDimensions(form);
@@ -294,7 +305,7 @@ export function Composer({
 
   const submit = useCallback(async () => {
     if (submitBlocker.disabled) return;
-    const currentErrors = validateForm(form, limits);
+    const currentErrors = validateForm(form, limits, selectedFamily);
     if (Object.values(currentErrors).some(Boolean)) {
       setAttempted(true);
       window.requestAnimationFrame(() => {
@@ -306,7 +317,7 @@ export function Composer({
     }
     setAttempted(false);
     await onGenerate(buildGenerationRequest(form), estimate.estimatedSeconds);
-  }, [estimate.estimatedSeconds, form, limits, onGenerate, submitBlocker.disabled]);
+  }, [estimate.estimatedSeconds, form, limits, onGenerate, selectedFamily, submitBlocker.disabled]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -370,6 +381,31 @@ export function Composer({
     promptRef.current?.focus();
   }, [builderPreview, onChange]);
 
+  const applySdxlPreset = useCallback(() => {
+    const fast = Boolean(selectedModel?.is_fast_model);
+    onChange({
+      resolutionId: 'square-1024',
+      steps: fast ? 6 : 20,
+      cfg: fast ? 2 : 6,
+      hiresFix: false,
+      upscaleFactor: 0,
+      count: 1,
+      vae: 'auto',
+    });
+  }, [onChange, selectedModel?.is_fast_model]);
+
+  const insertEmbedding = useCallback(
+    (filename: string) => {
+      const stem = filename.replace(/\.[^.]+$/, '');
+      const token = `embedding:${stem}`;
+      if (form.negativePrompt.toLowerCase().includes(token.toLowerCase())) return;
+      const base = form.negativePrompt.trim().replace(/,\s*$/, '');
+      const next = base ? `${token}, ${base}` : token;
+      onChange({ negativePrompt: next.slice(0, LIMITS.maxNegativePromptLength) });
+    },
+    [form.negativePrompt, onChange],
+  );
+
   const stepsFill = `${((Math.min(form.steps, limits.max_steps) - LIMITS.minSteps) / Math.max(1, limits.max_steps - LIMITS.minSteps)) * 100}%`;
   const cfgFill = `${((Math.min(form.cfg, limits.max_cfg) - LIMITS.minCfg) / Math.max(1, limits.max_cfg - LIMITS.minCfg)) * 100}%`;
   const hiresScaleFill = `${((form.hiresScale - LIMITS.minHiresScale) / (LIMITS.maxHiresScale - LIMITS.minHiresScale)) * 100}%`;
@@ -382,11 +418,61 @@ export function Composer({
     <form className={styles.card} onSubmit={handleSubmit} noValidate>
       <div className={styles.header}>
         <div>
-          <p className={styles.eyebrow}>Criação</p>
-          <h2 className={styles.title}>Crie sua imagem</h2>
+          <p className={styles.eyebrow}>{form.mode === 'img2img' ? 'Refino (img2img)' : 'Criação'}</p>
+          <h2 className={styles.title}>
+            {form.mode === 'img2img' ? 'Refine sua imagem' : 'Crie sua imagem'}
+          </h2>
         </div>
         <p className={styles.subtitle}>Descreva a cena em inglês e ajuste o essencial.</p>
       </div>
+
+      {form.mode === 'img2img' && form.sourceImageId && (
+        <div className={styles.img2imgBanner}>
+          {form.sourceImageUrl && (
+            <img
+              src={form.sourceImageUrl}
+              alt="Imagem base para img2img"
+              className={styles.img2imgThumb}
+            />
+          )}
+          <div className={styles.img2imgBody}>
+            <div className={styles.labelRow}>
+              <span className={styles.label}>Imagem base ativa (img2img)</span>
+              <button
+                type="button"
+                className={styles.linkButton}
+                onClick={() =>
+                  onChange({ mode: 'txt2img', sourceImageId: null, sourceImageUrl: null })
+                }
+              >
+                Voltar para txt2img
+              </button>
+            </div>
+            <label className={styles.img2imgSlider}>
+              <span>
+                Força de alteração (denoise):{' '}
+                <strong>
+                  {form.denoise.toLocaleString('pt-BR', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </strong>
+              </span>
+              <input
+                type="range"
+                min={LIMITS.minImg2ImgDenoise}
+                max={LIMITS.maxImg2ImgDenoise}
+                step={0.05}
+                value={form.denoise}
+                onChange={(event) => onChange({ denoise: Number(event.target.value) })}
+              />
+            </label>
+            <p className={styles.helpSubtle}>
+              0,25–0,40 refina nitidez preservando a cena; 0,55+ cria variações maiores.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* ---------------------------------------------------------------- modelo */}
       <div className={styles.field}>
@@ -536,6 +622,22 @@ export function Composer({
                     {selectedModel.description}
                     {selectedModel.license ? ` Licença: ${selectedModel.license}.` : ''}
                   </p>
+                )}
+                {isSdxl && (
+                  <div className={styles.sdxlHint}>
+                    <span>
+                      Checkpoint <strong>SDXL</strong>
+                      {selectedModel.is_fast_model ? ' (Lightning / rápido)' : ''}: roda nativo em
+                      1024 × 1024 com VAE tiled.
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.linkButton}
+                      onClick={applySdxlPreset}
+                    >
+                      Aplicar preset SDXL ({selectedModel.is_fast_model ? '6 passos, CFG 2' : '20 passos, CFG 6'})
+                    </button>
+                  </div>
                 )}
               </>
             )}
@@ -905,10 +1007,48 @@ export function Composer({
         <p className={styles.qualitySummary}>
           Difusão: <strong>{plan.diffusionWidth} × {plan.diffusionHeight}</strong> px → Saída:{' '}
           <strong>{plan.outputWidth} × {plan.outputHeight}</strong> px
-          {form.hiresFix && ` · Hires ${formatScale(form.hiresScale)}`}
+          {form.hiresFix &&
+            ` · Hires ${formatScale(form.hiresScale)} (${form.hiresMode === 'latent' ? 'latente' : hasUpscaler ? 'pixel-space' : 'latente'})`}
+          {form.detailEnhance !== 'off' &&
+            ` · Realce ${form.detailEnhance === 'strong' ? 'forte' : 'suave'}`}
           {form.upscaleFactor > 0 &&
             ` · Upscale ${form.upscaleFactor}×${form.upscaler ? ` (${form.upscaler})` : defaultUpscaler ? ` (${defaultUpscaler})` : ''}`}
         </p>
+        <div className={styles.twoColumns}>
+          <div className={styles.field}>
+            <label htmlFor="detail-enhance" className={styles.label}>
+              Realce de detalhes
+            </label>
+            <div className={styles.selectWrapper}>
+              <select
+                id="detail-enhance"
+                className={styles.select}
+                value={form.detailEnhance}
+                onChange={(event) =>
+                  onChange({ detailEnhance: event.target.value as DetailEnhanceMode })
+                }
+              >
+                {DETAIL_ENHANCE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
+            </div>
+          </div>
+          <label className={`${styles.checkboxRow} ${styles.sharpenToggle}`}>
+            <input
+              type="checkbox"
+              checked={form.sharpen}
+              onChange={(event) => onChange({ sharpen: event.target.checked })}
+            />
+            <span>
+              <strong>Nitidez final sutil</strong>
+              <span className={styles.helpSubtle}>Unsharp leve após salvar</span>
+            </span>
+          </label>
+        </div>
         <div className={styles.estimateBar} data-risk={estimate.risk}>
           <span>
             Estimativa: <strong>~{formatDuration(estimate.estimatedSeconds)}</strong> · ~
@@ -1075,6 +1215,22 @@ export function Composer({
                     )}
                   </span>
                 </div>
+                {embeddings.length > 0 && (
+                  <div className={styles.examples}>
+                    <span className={styles.examplesLabel}>Embeddings:</span>
+                    {embeddings.map((emb) => (
+                      <button
+                        key={emb.name}
+                        type="button"
+                        className={styles.exampleChip}
+                        onClick={() => insertEmbedding(emb.name)}
+                        title={emb.description ?? `Inserir embedding ${emb.name}`}
+                      >
+                        + {emb.display_name}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className={styles.twoColumns}>
@@ -1317,33 +1473,57 @@ export function Composer({
                         </div>
                       </div>
                     </div>
-                    <div className={styles.compactField}>
-                      <label htmlFor="hires-steps" className={styles.label}>
-                        Passos do refino
-                      </label>
-                      <input
-                        id="hires-steps"
-                        type="number"
-                        min={LIMITS.minSteps}
-                        max={limits.max_hires_steps}
-                        step={1}
-                        value={form.hiresSteps}
-                        onChange={(event) =>
-                          onChange({
-                            hiresSteps: Math.min(
-                              limits.max_hires_steps,
-                              Math.max(
-                                LIMITS.minSteps,
-                                Number.isFinite(Number(event.target.value))
-                                  ? Math.round(Number(event.target.value))
-                                  : LIMITS.defaultHiresSteps,
+                    <div className={styles.twoColumns}>
+                      <div className={styles.compactField}>
+                        <label htmlFor="hires-steps" className={styles.label}>
+                          Passos do refino
+                        </label>
+                        <input
+                          id="hires-steps"
+                          type="number"
+                          min={LIMITS.minSteps}
+                          max={limits.max_hires_steps}
+                          step={1}
+                          value={form.hiresSteps}
+                          onChange={(event) =>
+                            onChange({
+                              hiresSteps: Math.min(
+                                limits.max_hires_steps,
+                                Math.max(
+                                  LIMITS.minSteps,
+                                  Number.isFinite(Number(event.target.value))
+                                    ? Math.round(Number(event.target.value))
+                                    : LIMITS.defaultHiresSteps,
+                                ),
                               ),
-                            ),
-                          })
-                        }
-                        className={styles.numberInput}
-                      />
-                      <span className={styles.help}>Recomendado: 10 a 12 (máx. {limits.max_hires_steps}).</span>
+                            })
+                          }
+                          className={styles.numberInput}
+                        />
+                        <span className={styles.help}>Recomendado: 10 a 12 (máx. {limits.max_hires_steps}).</span>
+                      </div>
+                      <div className={styles.field}>
+                        <label htmlFor="hires-mode" className={styles.label}>
+                          Modo do Hires
+                        </label>
+                        <div className={styles.selectWrapper}>
+                          <select
+                            id="hires-mode"
+                            className={styles.select}
+                            value={form.hiresMode}
+                            onChange={(event) =>
+                              onChange({ hiresMode: event.target.value as HiresMode })
+                            }
+                          >
+                            {HIRES_MODE_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
+                        </div>
+                      </div>
                     </div>
                   </>
                 )}

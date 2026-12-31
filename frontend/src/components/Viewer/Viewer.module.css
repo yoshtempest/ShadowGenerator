@@ -93,9 +93,107 @@
     border-color 150ms ease;
 }
 
-.ghostButton:hover {
+.ghostButton:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.09);
   border-color: rgba(255, 255, 255, 0.24);
+}
+
+.ghostButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ghostButton[aria-pressed='true'] {
+  border-color: rgba(245, 181, 63, 0.55);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.compareWrap {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.compareFrame {
+  position: relative;
+  max-width: 100%;
+  max-height: calc(100% - 36px);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+}
+
+.compareBase {
+  display: block;
+  max-width: 100%;
+  max-height: calc(clamp(340px, 41vw, 640px) - 76px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  user-select: none;
+}
+
+.compareBefore {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.compareDivider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: rgba(245, 181, 63, 0.92);
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+
+.compareBadgeLeft,
+.compareBadgeRight {
+  position: absolute;
+  top: 10px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(8, 8, 12, 0.75);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 0.68rem;
+  font-weight: 620;
+  pointer-events: none;
+}
+
+.compareBadgeLeft {
+  left: 10px;
+}
+
+.compareBadgeRight {
+  right: 10px;
+}
+
+.compareSliderRow {
+  width: min(340px, 90%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.compareSliderRow input[type='range'] {
+  flex: 1;
+  accent-color: #f5b53f;
 }
 
 .iconButton {

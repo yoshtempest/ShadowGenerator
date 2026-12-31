@@ -17,6 +17,9 @@ import { friendlyModelName } from './format';
 export const FORM_STORAGE_KEY = 'shadowgenerator.composer.v1';
 
 export type SeedMode = 'random' | 'fixed';
+export type GenerationMode = 'txt2img' | 'img2img';
+export type HiresMode = 'auto' | 'pixel' | 'latent';
+export type DetailEnhanceMode = 'off' | 'subtle' | 'strong';
 
 export interface LoraFormEntry {
   name: string;
@@ -25,6 +28,10 @@ export interface LoraFormEntry {
 }
 
 export interface ComposerForm {
+  mode: GenerationMode;
+  sourceImageId: string | null;
+  sourceImageUrl: string | null;
+  denoise: number;
   prompt: string;
   negativePrompt: string;
   model: string;
@@ -45,6 +52,9 @@ export interface ComposerForm {
   hiresScale: number;
   hiresDenoise: number;
   hiresSteps: number;
+  hiresMode: HiresMode;
+  detailEnhance: DetailEnhanceMode;
+  sharpen: boolean;
   upscaleFactor: number;
   upscaler: string;
   loras: LoraFormEntry[];
@@ -52,6 +62,10 @@ export interface ComposerForm {
 }
 
 export const DEFAULT_FORM: ComposerForm = {
+  mode: 'txt2img',
+  sourceImageId: null,
+  sourceImageUrl: null,
+  denoise: LIMITS.defaultImg2ImgDenoise,
   prompt: '',
   negativePrompt: DEFAULT_NEGATIVE_PROMPT,
   model: '',
@@ -72,6 +86,9 @@ export const DEFAULT_FORM: ComposerForm = {
   hiresScale: LIMITS.defaultHiresScale,
   hiresDenoise: LIMITS.defaultHiresDenoise,
   hiresSteps: LIMITS.defaultHiresSteps,
+  hiresMode: 'auto',
+  detailEnhance: 'subtle',
+  sharpen: true,
   upscaleFactor: 0,
   upscaler: '',
   loras: [],
@@ -182,7 +199,25 @@ export function sanitizeForm(input: unknown): ComposerForm {
       ? raw.upscaleFactor
       : DEFAULT_FORM.upscaleFactor;
 
+  const hiresMode: HiresMode =
+    raw.hiresMode === 'pixel' || raw.hiresMode === 'latent' || raw.hiresMode === 'auto'
+      ? raw.hiresMode
+      : DEFAULT_FORM.hiresMode;
+  const detailEnhance: DetailEnhanceMode =
+    raw.detailEnhance === 'off' || raw.detailEnhance === 'subtle' || raw.detailEnhance === 'strong'
+      ? raw.detailEnhance
+      : DEFAULT_FORM.detailEnhance;
+
   return {
+    mode: 'txt2img',
+    sourceImageId: null,
+    sourceImageUrl: null,
+    denoise: clampNumber(
+      raw.denoise,
+      DEFAULT_FORM.denoise,
+      LIMITS.minImg2ImgDenoise,
+      LIMITS.maxImg2ImgDenoise,
+    ),
     prompt: typeof raw.prompt === 'string' ? raw.prompt.slice(0, LIMITS.maxPromptLength) : '',
     negativePrompt,
     model: typeof raw.model === 'string' ? raw.model.slice(0, 255) : '',
@@ -226,6 +261,9 @@ export function sanitizeForm(input: unknown): ComposerForm {
       LIMITS.minSteps,
       LIMITS.maxStepsAbsolute,
     ),
+    hiresMode,
+    detailEnhance,
+    sharpen: typeof raw.sharpen === 'boolean' ? raw.sharpen : DEFAULT_FORM.sharpen,
     upscaleFactor,
     upscaler: typeof raw.upscaler === 'string' ? raw.upscaler.slice(0, 255) : '',
     loras: sanitizeLoras(raw.loras),
@@ -410,12 +448,14 @@ export function estimateGenerationCost(
     form.sampler.includes('sde') || form.sampler === 'heun' ? 1.15 : 1.0;
 
   const baseSeconds = form.steps * (0.75 * baseRatio ** 1.15) * samplerFactor;
+  const pagFactor = form.detailEnhance === 'strong' ? 1.15 : 1.0;
+  const hiresUpscaleOverhead = form.hiresFix && form.hiresMode !== 'latent' ? 5 : 0;
   const hiresSeconds = form.hiresFix
-    ? form.hiresSteps * (0.85 * diffRatio ** 1.35) * samplerFactor
+    ? form.hiresSteps * (0.85 * diffRatio ** 1.35) * samplerFactor + hiresUpscaleOverhead
     : 0;
   const vaeSeconds = 2 + 1.5 * diffRatio;
   const upscaleSeconds = form.upscaleFactor > 0 ? 18 * diffRatio ** 1.15 : 0;
-  const perImage = baseSeconds + hiresSeconds + vaeSeconds + upscaleSeconds + 2;
+  const perImage = (baseSeconds + hiresSeconds) * pagFactor + vaeSeconds + upscaleSeconds + 2;
   const estimatedSeconds = Math.max(5, Math.round(perImage * Math.max(1, form.count)));
 
   const estimatedVramGb = Math.min(
@@ -511,6 +551,7 @@ export function composeBuilderPrompt(parts: Array<string | null | undefined>): s
 export function buildGenerationRequest(form: ComposerForm): GenerationRequest {
   const { width, height } = resolveDimensions(form);
   const seed = form.seedMode === 'fixed' ? (parseSeedValue(form.seedValue) ?? -1) : -1;
+  const isImg2Img = form.mode === 'img2img' && Boolean(form.sourceImageId);
   const payload: GenerationRequest = {
     prompt: form.prompt.trim(),
     negative_prompt: form.negativePrompt.trim(),
@@ -520,7 +561,7 @@ export function buildGenerationRequest(form: ComposerForm): GenerationRequest {
     seed,
     steps: form.steps,
     cfg: form.cfg,
-    mode: 'txt2img',
+    mode: isImg2Img ? 'img2img' : 'txt2img',
     sampler: form.sampler,
     scheduler: form.scheduler,
     clip_skip: form.clipSkip,
@@ -530,6 +571,9 @@ export function buildGenerationRequest(form: ComposerForm): GenerationRequest {
     hires_scale: form.hiresScale,
     hires_denoise: form.hiresDenoise,
     hires_steps: form.hiresSteps,
+    hires_mode: form.hiresMode,
+    detail_enhance: form.detailEnhance,
+    sharpen: form.sharpen,
     upscale_factor: form.upscaleFactor,
     loras: form.loras.map((lora) => ({
       name: lora.name,
@@ -537,6 +581,10 @@ export function buildGenerationRequest(form: ComposerForm): GenerationRequest {
       strength_clip: lora.strengthClip,
     })),
   };
+  if (isImg2Img && form.sourceImageId) {
+    payload.source_image_id = form.sourceImageId;
+    payload.denoise = form.denoise;
+  }
   if (form.model) payload.model = form.model;
   if (form.upscaleFactor > 0 && form.upscaler) payload.upscaler = form.upscaler;
   return payload;
@@ -552,6 +600,16 @@ export function applyImageToForm(current: ComposerForm, image: ImageOut): Compos
     ? image.scheduler
     : LIMITS.defaultScheduler;
   const vae = image.vae || EMBEDDED_VAE;
+  const hiresMode: HiresMode =
+    image.hires_mode === 'pixel' || image.hires_mode === 'latent' || image.hires_mode === 'auto'
+      ? image.hires_mode
+      : 'auto';
+  const detailEnhance: DetailEnhanceMode =
+    image.detail_enhance === 'off' ||
+    image.detail_enhance === 'subtle' ||
+    image.detail_enhance === 'strong'
+      ? image.detail_enhance
+      : current.detailEnhance;
   const loras = (image.loras ?? []).slice(0, LIMITS.maxLoras).map((lora) => ({
     name: lora.name,
     strengthModel: lora.strength_model,
@@ -559,6 +617,9 @@ export function applyImageToForm(current: ComposerForm, image: ImageOut): Compos
   }));
   return {
     ...current,
+    mode: 'txt2img',
+    sourceImageId: null,
+    sourceImageUrl: null,
     prompt: image.original_prompt ?? image.prompt,
     negativePrompt: image.original_negative_prompt ?? image.negative_prompt,
     model: image.model,
@@ -579,10 +640,38 @@ export function applyImageToForm(current: ComposerForm, image: ImageOut): Compos
     hiresScale: image.hires_scale ?? LIMITS.defaultHiresScale,
     hiresDenoise: image.hires_denoise ?? LIMITS.defaultHiresDenoise,
     hiresSteps: image.hires_steps ?? LIMITS.defaultHiresSteps,
+    hiresMode,
+    detailEnhance,
+    sharpen: image.sharpen ?? current.sharpen,
     upscaleFactor: image.upscale_factor ?? 0,
     upscaler: image.upscaler ?? '',
     loras,
     advancedOpen: true,
+  };
+}
+
+export function applyImageAsImg2Img(current: ComposerForm, image: ImageOut): ComposerForm {
+  const reused = applyImageToForm(current, image);
+  const targetWidth = Math.min(1024, Math.max(LIMITS.minDimension, Math.round(image.width / 8) * 8));
+  const targetHeight = Math.min(1024, Math.max(LIMITS.minDimension, Math.round(image.height / 8) * 8));
+  const fitsPixels = targetWidth * targetHeight <= LIMITS.maxPixels;
+  const w = fitsPixels ? targetWidth : (image.base_width ?? 512);
+  const h = fitsPixels ? targetHeight : (image.base_height ?? 512);
+  const preset = findPresetForDimensions(w, h);
+  return {
+    ...reused,
+    mode: 'img2img',
+    sourceImageId: image.id,
+    sourceImageUrl: image.thumbnail_url,
+    denoise: LIMITS.defaultImg2ImgDenoise,
+    resolutionId: preset ? preset.id : CUSTOM_RESOLUTION_ID,
+    customWidth: String(w),
+    customHeight: String(h),
+    seedMode: 'random',
+    seedValue: '',
+    hiresFix: false,
+    upscaleFactor: 0,
+    count: 1,
   };
 }
 

@@ -60,6 +60,12 @@ export interface ImageOut {
   hires_scale: number;
   hires_denoise: number;
   hires_steps: number;
+  hires_mode?: string;
+  detail_enhance?: string;
+  sharpen?: boolean;
+  denoise?: number;
+  source_image_id?: string | null;
+  source_image_url?: string | null;
   upscale_factor: number;
   upscaler: string | null;
   loras: LoraOut[];
@@ -97,6 +103,12 @@ export interface GenerationOut {
   hires_scale: number;
   hires_denoise: number;
   hires_steps: number;
+  hires_mode?: string;
+  detail_enhance?: string;
+  sharpen?: boolean;
+  denoise?: number;
+  source_image_id?: string | null;
+  source_image_url?: string | null;
   upscale_factor: number;
   upscaler: string | null;
   loras: LoraOut[];
@@ -124,6 +136,7 @@ export interface ModelInfo {
   description?: string | null;
   license?: string | null;
   recommended?: boolean;
+  is_fast_model?: boolean;
 }
 
 export interface AssetInfo {
@@ -151,6 +164,7 @@ export interface ModelListOut {
   vaes: AssetInfo[];
   upscalers: AssetInfo[];
   loras: AssetInfo[];
+  embeddings?: AssetInfo[];
   default_vae: string | null;
   default_upscaler: string | null;
   styles: StylePresetInfo[];
@@ -234,7 +248,7 @@ export interface GenerationRequest {
   seed: number;
   steps: number;
   cfg: number;
-  mode: 'txt2img';
+  mode: 'txt2img' | 'img2img';
   sampler?: string;
   scheduler?: string;
   clip_skip?: number;
@@ -244,9 +258,23 @@ export interface GenerationRequest {
   hires_scale?: number;
   hires_denoise?: number;
   hires_steps?: number;
+  hires_mode?: 'auto' | 'pixel' | 'latent';
+  detail_enhance?: 'off' | 'subtle' | 'strong';
+  sharpen?: boolean;
+  source_image_id?: string;
+  denoise?: number;
   upscale_factor?: number;
   upscaler?: string;
   loras?: LoraOut[];
+}
+
+export interface UpscaleImageRequest {
+  upscale_factor?: 2 | 4;
+  upscaler?: string;
+  refine?: boolean;
+  denoise?: number;
+  steps?: number;
+  sharpen?: boolean;
 }
 
 export interface ProgressEventData {

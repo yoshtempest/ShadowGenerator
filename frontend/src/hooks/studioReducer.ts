@@ -26,6 +26,7 @@ export interface StudioState {
   vaes: AssetInfo[];
   upscalers: AssetInfo[];
   loras: AssetInfo[];
+  embeddings: AssetInfo[];
   defaultVae: string | null;
   defaultUpscaler: string | null;
   styles: StylePresetInfo[];
@@ -53,6 +54,7 @@ export const initialStudioState: StudioState = {
   vaes: [],
   upscalers: [],
   loras: [],
+  embeddings: [],
   defaultVae: null,
   defaultUpscaler: null,
   styles: [],
@@ -192,6 +194,7 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         vaes: action.data.vaes ?? [],
         upscalers: action.data.upscalers ?? [],
         loras: action.data.loras ?? [],
+        embeddings: action.data.embeddings ?? [],
         defaultVae: action.data.default_vae ?? null,
         defaultUpscaler: action.data.default_upscaler ?? null,
         styles: action.data.styles ?? [],

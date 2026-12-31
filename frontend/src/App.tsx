@@ -9,9 +9,15 @@ import { Toasts } from './components/Toasts/Toasts';
 import { Viewer } from './components/Viewer/Viewer';
 import { useStudio } from './hooks/useStudio';
 import { DEFAULT_PROFILE_LIMITS, EXAMPLE_PROMPT, LIMITS } from './lib/constants';
-import { applyImageToForm, loadForm, saveForm, type ComposerForm } from './lib/form';
+import {
+  applyImageAsImg2Img,
+  applyImageToForm,
+  loadForm,
+  saveForm,
+  type ComposerForm,
+} from './lib/form';
 import { formatDuration, truncate } from './lib/format';
-import type { GenerationOut, GenerationRequest, ImageOut } from './types';
+import type { GenerationOut, GenerationRequest, ImageOut, UpscaleImageRequest } from './types';
 import styles from './App.module.css';
 
 type ConfirmState =
@@ -54,6 +60,7 @@ export default function App() {
     loadMoreImages,
     loadMoreGenerations,
     submitGeneration,
+    upscaleImageById,
     cancelGeneration,
     deleteImageById,
     deleteGenerationById,
@@ -132,6 +139,34 @@ export default function App() {
       return generation;
     },
     [revealViewerOnNarrowScreen, submitGeneration],
+  );
+
+  const handleUpscale = useCallback(
+    (image: ImageOut, options: UpscaleImageRequest = {}) => {
+      void (async () => {
+        const generation = await upscaleImageById(image.id, {
+          upscale_factor: 2,
+          sharpen: true,
+          ...options,
+        });
+        if (generation) revealViewerOnNarrowScreen();
+      })();
+    },
+    [revealViewerOnNarrowScreen, upscaleImageById],
+  );
+
+  const handleImg2Img = useCallback(
+    (image: ImageOut) => {
+      openLightbox(null);
+      setForm((current) => applyImageAsImg2Img(current, image));
+      notify(
+        'info',
+        'Modo refino (img2img) ativo',
+        'Ajuste o denoise (0,30–0,45 recomendado) e clique em Gerar imagem.',
+      );
+      scrollToComposer(false);
+    },
+    [notify, openLightbox, scrollToComposer],
   );
 
   const handleUseExample = useCallback(() => {
@@ -382,6 +417,7 @@ export default function App() {
               vaes={state.vaes}
               upscalers={state.upscalers}
               loras={state.loras}
+              embeddings={state.embeddings}
               defaultVae={state.defaultVae}
               defaultUpscaler={state.defaultUpscaler}
               engineOnline={engineOnline}
@@ -399,10 +435,16 @@ export default function App() {
               activeJob={state.activeJob}
               selectedImage={state.selectedImage}
               cancelling={cancelling}
+              canUpscale={
+                serverOnline && engineOnline && !state.activeJob && state.upscalers.length > 0
+              }
+              upscaling={submitting}
               onCancel={() => {
                 if (state.activeJob) requestCancelGeneration(state.activeJob);
               }}
               onReuse={handleReuse}
+              onImg2Img={handleImg2Img}
+              onUpscale={handleUpscale}
               onDelete={requestDeleteImage}
               onOpenLightbox={openLightbox}
               onUseExample={handleUseExample}
@@ -450,9 +492,15 @@ export default function App() {
       <Lightbox
         image={state.lightboxImage}
         images={state.images}
+        canUpscale={
+          serverOnline && engineOnline && !state.activeJob && state.upscalers.length > 0
+        }
+        upscaling={submitting}
         onClose={() => openLightbox(null)}
         onNavigate={openLightbox}
         onReuse={handleReuse}
+        onImg2Img={handleImg2Img}
+        onUpscale={handleUpscale}
         onDelete={requestDeleteImage}
       />
 

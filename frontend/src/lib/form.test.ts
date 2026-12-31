@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyImageAsImg2Img,
   applyImageToForm,
   buildGenerationRequest,
   clampOutputDimensions,
@@ -103,6 +104,9 @@ describe('sanitizeForm', () => {
       hiresScale: 1.8,
       hiresDenoise: 0.5,
       hiresSteps: 18,
+      hiresMode: 'pixel',
+      detailEnhance: 'strong',
+      sharpen: false,
       upscaleFactor: 2,
       upscaler: 'RealESRGAN_x4plus.pth',
       loras: [
@@ -111,6 +115,10 @@ describe('sanitizeForm', () => {
       advancedOpen: true,
     });
     expect(form).toEqual({
+      mode: 'txt2img',
+      sourceImageId: null,
+      sourceImageUrl: null,
+      denoise: LIMITS.defaultImg2ImgDenoise,
       prompt: 'floresta mágica',
       negativePrompt: 'texto',
       model: 'modelo.safetensors',
@@ -131,6 +139,9 @@ describe('sanitizeForm', () => {
       hiresScale: 1.8,
       hiresDenoise: 0.5,
       hiresSteps: 18,
+      hiresMode: 'pixel',
+      detailEnhance: 'strong',
+      sharpen: false,
       upscaleFactor: 2,
       upscaler: 'RealESRGAN_x4plus.pth',
       loras: [{ name: 'style.safetensors', strengthModel: 0.7, strengthClip: 0.6 }],
@@ -421,6 +432,9 @@ describe('buildGenerationRequest', () => {
       hires_scale: 1.6,
       hires_denoise: 0.4,
       hires_steps: 12,
+      hires_mode: 'auto',
+      detail_enhance: 'subtle',
+      sharpen: true,
       upscale_factor: 0,
       loras: [{ name: 'style.safetensors', strength_model: 0.7, strength_clip: 0.5 }],
     });
@@ -637,6 +651,33 @@ describe('validateForm', () => {
     expect(warnings.some((item) => item.includes('CFG'))).toBe(true);
     expect(warnings.some((item) => item.includes('45'))).toBe(true);
     expect(warnings.some((item) => item.includes('transparência'))).toBe(true);
+  });
+
+  it('converte imagem para modo img2img com denoise padrão', () => {
+    const next = applyImageAsImg2Img(formWith(), imageWith({ id: 'img-99', width: 768, height: 768 }));
+    expect(next.mode).toBe('img2img');
+    expect(next.sourceImageId).toBe('img-99');
+    expect(next.hiresFix).toBe(false);
+    expect(next.denoise).toBe(LIMITS.defaultImg2ImgDenoise);
+    const payload = buildGenerationRequest(next);
+    expect(payload.mode).toBe('img2img');
+    expect(payload.source_image_id).toBe('img-99');
+    expect(payload.denoise).toBe(LIMITS.defaultImg2ImgDenoise);
+  });
+
+  it('bloqueia Hires/upscale em SDXL no perfil conservador', () => {
+    const sdxlWithHires = validateForm(
+      formWith({ resolutionId: 'square-1024', hiresFix: true }),
+      undefined,
+      'sdxl',
+    );
+    expect(sdxlWithHires.hires).toMatch(/SDXL/);
+    const sdxlClean = validateForm(
+      formWith({ resolutionId: 'square-1024', hiresFix: false, upscaleFactor: 0, steps: 6, cfg: 2 }),
+      undefined,
+      'sdxl',
+    );
+    expect(hasErrors(sdxlClean)).toBe(false);
   });
 
   it('valida LoRAs duplicados, vazios e força fora do intervalo', () => {

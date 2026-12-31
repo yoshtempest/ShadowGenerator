@@ -10,6 +10,7 @@ import {
   DownloadIcon,
   ImageIcon,
   RotateCcwIcon,
+  SparklesIcon,
   TrashIcon,
   XIcon,
 } from '../Icons';
@@ -18,9 +19,13 @@ import styles from './Lightbox.module.css';
 interface LightboxProps {
   image: ImageOut | null;
   images: ImageOut[];
+  canUpscale: boolean;
+  upscaling: boolean;
   onClose: () => void;
   onNavigate: (image: ImageOut) => void;
   onReuse: (image: ImageOut) => void;
+  onImg2Img: (image: ImageOut) => void;
+  onUpscale: (image: ImageOut, options?: { refine?: boolean }) => void;
   onDelete: (image: ImageOut) => void;
 }
 
@@ -31,9 +36,13 @@ interface LightboxContentProps extends Omit<LightboxProps, 'image'> {
 function LightboxContent({
   image,
   images,
+  canUpscale,
+  upscaling,
   onClose,
   onNavigate,
   onReuse,
+  onImg2Img,
+  onUpscale,
   onDelete,
 }: LightboxContentProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -227,6 +236,25 @@ function LightboxContent({
               <DownloadIcon width={16} height={16} aria-hidden="true" />
               Baixar imagem
             </a>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              disabled={!canUpscale || upscaling}
+              onClick={() => {
+                onClose();
+                onUpscale(image, { refine: false });
+              }}
+            >
+              <SparklesIcon width={15} height={15} aria-hidden="true" />
+              Aprimorar HD (2×)
+            </button>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => onImg2Img(image)}
+            >
+              Refinar (img2img)
+            </button>
             <button
               type="button"
               className={styles.secondaryButton}

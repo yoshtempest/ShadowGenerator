@@ -18,8 +18,12 @@ interface ViewerProps {
   activeJob: GenerationOut | null;
   selectedImage: ImageOut | null;
   cancelling: boolean;
+  canUpscale: boolean;
+  upscaling: boolean;
   onCancel: () => void;
   onReuse: (image: ImageOut) => void;
+  onImg2Img: (image: ImageOut) => void;
+  onUpscale: (image: ImageOut, options?: { refine?: boolean }) => void;
   onDelete: (image: ImageOut) => void;
   onOpenLightbox: (image: ImageOut) => void;
   onUseExample: () => void;
@@ -194,15 +198,31 @@ function ActiveView({ job, cancelling, onCancel }: ActiveViewProps) {
 
 interface ImageViewProps {
   image: ImageOut;
+  canUpscale: boolean;
+  upscaling: boolean;
   onReuse: (image: ImageOut) => void;
+  onImg2Img: (image: ImageOut) => void;
+  onUpscale: (image: ImageOut, options?: { refine?: boolean }) => void;
   onDelete: (image: ImageOut) => void;
   onOpenLightbox: (image: ImageOut) => void;
 }
 
-function ImageView({ image, onReuse, onDelete, onOpenLightbox }: ImageViewProps) {
+function ImageView({
+  image,
+  canUpscale,
+  upscaling,
+  onReuse,
+  onImg2Img,
+  onUpscale,
+  onDelete,
+  onOpenLightbox,
+}: ImageViewProps) {
   const [failedImageId, setFailedImageId] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareSplit, setCompareSplit] = useState(50);
   const failed = failedImageId === image.id;
+  const hasComparison = Boolean(image.source_image_url);
 
   const metaItems = imageMetaItems(image);
 
@@ -226,12 +246,45 @@ function ImageView({ image, onReuse, onDelete, onOpenLightbox }: ImageViewProps)
           <button
             type="button"
             className={styles.ghostButton}
+            onClick={() => onUpscale(image, { refine: false })}
+            disabled={!canUpscale || upscaling}
+            title={
+              canUpscale
+                ? 'Aumentar para HD (2×) com upscaler neural + nitidez sutil (~10–20 s)'
+                : 'Requer motor online, sem geração ativa e um upscaler instalado'
+            }
+          >
+            <SparklesIcon width={15} height={15} aria-hidden="true" />
+            {upscaling ? 'Enviando…' : 'Aprimorar HD (2×)'}
+          </button>
+          <button
+            type="button"
+            className={styles.ghostButton}
+            onClick={() => onImg2Img(image)}
+            title="Usar esta imagem como base (img2img) para refinar detalhes ou variar"
+          >
+            Refinar (img2img)
+          </button>
+          <button
+            type="button"
+            className={styles.ghostButton}
             onClick={() => onReuse(image)}
             title="Preencher o formulário com os parâmetros desta imagem"
           >
             <RotateCcwIcon width={15} height={15} aria-hidden="true" />
             Reutilizar
           </button>
+          {hasComparison && (
+            <button
+              type="button"
+              className={styles.ghostButton}
+              aria-pressed={compareOpen}
+              onClick={() => setCompareOpen((open) => !open)}
+              title="Comparar antes e depois com a imagem original"
+            >
+              {compareOpen ? 'Ver resultado' : 'Antes / Depois'}
+            </button>
+          )}
           <button
             type="button"
             className={styles.iconButton}
@@ -268,6 +321,43 @@ function ImageView({ image, onReuse, onDelete, onOpenLightbox }: ImageViewProps)
             >
               Tentar novamente
             </button>
+          </div>
+        ) : compareOpen && image.source_image_url ? (
+          <div className={styles.compareWrap}>
+            <div className={styles.compareFrame}>
+              <img
+                className={styles.compareBase}
+                src={image.url}
+                alt="Depois (aprimorada)"
+                draggable={false}
+              />
+              <img
+                className={styles.compareBefore}
+                src={image.source_image_url}
+                alt="Antes (original)"
+                draggable={false}
+                style={{ clipPath: `inset(0 ${100 - compareSplit}% 0 0)` }}
+              />
+              <span
+                className={styles.compareDivider}
+                style={{ left: `${compareSplit}%` }}
+                aria-hidden="true"
+              />
+              <span className={styles.compareBadgeLeft}>Antes</span>
+              <span className={styles.compareBadgeRight}>Depois ({image.width}×{image.height})</span>
+            </div>
+            <label className={styles.compareSliderRow}>
+              <span>Antes</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={compareSplit}
+                onChange={(event) => setCompareSplit(Number(event.target.value))}
+                aria-label="Comparar antes e depois"
+              />
+              <span>Depois</span>
+            </label>
           </div>
         ) : (
           <button
@@ -350,8 +440,12 @@ export function Viewer({
   activeJob,
   selectedImage,
   cancelling,
+  canUpscale,
+  upscaling,
   onCancel,
   onReuse,
+  onImg2Img,
+  onUpscale,
   onDelete,
   onOpenLightbox,
   onUseExample,
@@ -364,7 +458,11 @@ export function Viewer({
         <ImageView
           key={selectedImage.id}
           image={selectedImage}
+          canUpscale={canUpscale}
+          upscaling={upscaling}
           onReuse={onReuse}
+          onImg2Img={onImg2Img}
+          onUpscale={onUpscale}
           onDelete={onDelete}
           onOpenLightbox={onOpenLightbox}
         />
