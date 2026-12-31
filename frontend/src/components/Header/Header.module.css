@@ -116,6 +116,11 @@
   border-color: rgba(78, 203, 141, 0.28);
 }
 
+.statusButton[data-tone='busy'] {
+  border-color: rgba(245, 181, 63, 0.36);
+  background: rgba(245, 181, 63, 0.08);
+}
+
 .statusButton[data-tone='danger'] {
   border-color: rgba(239, 91, 91, 0.35);
   background: rgba(239, 91, 91, 0.08);
@@ -140,6 +145,7 @@
   box-shadow: 0 0 0 4px rgba(239, 91, 91, 0.14);
 }
 
+.statusButton[data-tone='busy'] .dot,
 .statusButton[data-tone='pending'] .dot {
   background: var(--accent);
   box-shadow: 0 0 0 4px rgba(245, 181, 63, 0.14);

@@ -1,6 +1,7 @@
 import {
   CUSTOM_RESOLUTION_ID,
   DEFAULT_NEGATIVE_PROMPT,
+  DEFAULT_PROFILE_LIMITS,
   EMBEDDED_VAE,
   LIMITS,
   RESOLUTION_PRESETS,
@@ -10,10 +11,9 @@ import {
   type QualityPresetId,
   type ResolutionPreset,
 } from './constants';
-import type { GenerationRequest, ImageOut } from '../types';
+import type { GenerationRequest, ImageOut, ProfileLimits } from '../types';
 import { friendlyModelName } from './format';
 
-// A versão 2 do formulário adiciona estilo, VAE, hires, upscale, LoRA e amostragem.
 export const FORM_STORAGE_KEY = 'shadowgenerator.composer.v1';
 
 export type SeedMode = 'random' | 'fixed';
@@ -193,7 +193,7 @@ export function sanitizeForm(input: unknown): ComposerForm {
     count: clampInteger(raw.count, DEFAULT_FORM.count, 1, LIMITS.maxImagesPerJob),
     seedMode: raw.seedMode === 'fixed' ? 'fixed' : 'random',
     seedValue: digits(raw.seedValue, 10, ''),
-    steps: clampInteger(raw.steps, DEFAULT_FORM.steps, LIMITS.minSteps, LIMITS.maxSteps),
+    steps: clampInteger(raw.steps, DEFAULT_FORM.steps, LIMITS.minSteps, LIMITS.maxStepsAbsolute),
     cfg,
     sampler,
     scheduler,
@@ -224,7 +224,7 @@ export function sanitizeForm(input: unknown): ComposerForm {
       raw.hiresSteps,
       DEFAULT_FORM.hiresSteps,
       LIMITS.minSteps,
-      LIMITS.maxSteps,
+      LIMITS.maxStepsAbsolute,
     ),
     upscaleFactor,
     upscaler: typeof raw.upscaler === 'string' ? raw.upscaler.slice(0, 255) : '',
@@ -296,6 +296,13 @@ export interface RenderPlan {
   outputHeight: number;
 }
 
+export interface CostEstimate {
+  estimatedSeconds: number;
+  estimatedVramGb: number;
+  estimatedRamGb: number;
+  risk: 'fast' | 'moderate' | 'heavy';
+}
+
 function roundToStep(value: number, step = LIMITS.dimensionStep): number {
   return Math.max(step, Math.round(value / step) * step);
 }
@@ -304,21 +311,25 @@ function floorToStep(value: number, step = LIMITS.dimensionStep): number {
   return Math.max(step, Math.floor(value / step) * step);
 }
 
-export function clampOutputDimensions(width: number, height: number): [number, number] {
+export function clampOutputDimensions(
+  width: number,
+  height: number,
+  limits: ProfileLimits = DEFAULT_PROFILE_LIMITS,
+): [number, number] {
   let scale = 1;
-  if (Math.max(width, height) > LIMITS.maxOutputDimension) {
-    scale = Math.min(scale, LIMITS.maxOutputDimension / Math.max(width, height));
+  if (Math.max(width, height) > limits.max_output_dimension) {
+    scale = Math.min(scale, limits.max_output_dimension / Math.max(width, height));
   }
-  if (width * height * scale * scale > LIMITS.maxOutputPixels) {
-    scale = Math.min(scale, Math.sqrt(LIMITS.maxOutputPixels / (width * height)));
+  if (width * height * scale * scale > limits.max_output_pixels) {
+    scale = Math.min(scale, Math.sqrt(limits.max_output_pixels / (width * height)));
   }
   if (scale >= 1) return [width, height];
   let scaledWidth = floorToStep(width * scale);
   let scaledHeight = floorToStep(height * scale);
   while (
-    scaledWidth > LIMITS.maxOutputDimension ||
-    scaledHeight > LIMITS.maxOutputDimension ||
-    scaledWidth * scaledHeight > LIMITS.maxOutputPixels
+    scaledWidth > limits.max_output_dimension ||
+    scaledHeight > limits.max_output_dimension ||
+    scaledWidth * scaledHeight > limits.max_output_pixels
   ) {
     scaledWidth = Math.max(LIMITS.dimensionStep, scaledWidth - LIMITS.dimensionStep);
     scaledHeight = Math.max(LIMITS.dimensionStep, scaledHeight - LIMITS.dimensionStep);
@@ -330,6 +341,7 @@ export function computeRenderPlan(
   width: number,
   height: number,
   options: { hiresFix: boolean; hiresScale: number; upscaleFactor: number },
+  limits: ProfileLimits = DEFAULT_PROFILE_LIMITS,
 ): RenderPlan {
   const diffusionWidth = options.hiresFix ? roundToStep(width * options.hiresScale) : width;
   const diffusionHeight = options.hiresFix ? roundToStep(height * options.hiresScale) : height;
@@ -338,6 +350,7 @@ export function computeRenderPlan(
       ? clampOutputDimensions(
           diffusionWidth * options.upscaleFactor,
           diffusionHeight * options.upscaleFactor,
+          limits,
         )
       : [diffusionWidth, diffusionHeight];
   return {
@@ -350,21 +363,80 @@ export function computeRenderPlan(
   };
 }
 
-export function planForForm(form: ComposerForm): RenderPlan {
+export function planForForm(
+  form: ComposerForm,
+  limits: ProfileLimits = DEFAULT_PROFILE_LIMITS,
+): RenderPlan {
   const { width, height } = resolveDimensions(form);
-  return computeRenderPlan(width, height, {
-    hiresFix: form.hiresFix,
-    hiresScale: form.hiresScale,
-    upscaleFactor: form.upscaleFactor,
-  });
+  return computeRenderPlan(
+    width,
+    height,
+    {
+      hiresFix: form.hiresFix,
+      hiresScale: form.hiresScale,
+      upscaleFactor: form.upscaleFactor,
+    },
+    limits,
+  );
 }
 
-export function diffusionExceedsLimit(plan: RenderPlan): boolean {
+export function diffusionExceedsLimit(
+  plan: RenderPlan,
+  limits: ProfileLimits = DEFAULT_PROFILE_LIMITS,
+): boolean {
   return (
-    plan.diffusionWidth > LIMITS.maxDiffusionDimension ||
-    plan.diffusionHeight > LIMITS.maxDiffusionDimension ||
-    plan.diffusionWidth * plan.diffusionHeight > LIMITS.maxDiffusionPixels
+    plan.diffusionWidth > limits.max_diffusion_dimension ||
+    plan.diffusionHeight > limits.max_diffusion_dimension ||
+    plan.diffusionWidth * plan.diffusionHeight > limits.max_diffusion_pixels
   );
+}
+
+/** Estimativa de tempo e memória calibrada para GTX 1660 SUPER (6 GB) / 8 GB RAM. */
+export function estimateGenerationCost(
+  form: ComposerForm,
+  limits: ProfileLimits = DEFAULT_PROFILE_LIMITS,
+): CostEstimate {
+  const plan = planForForm(form, limits);
+  const safeBaseW = Number.isFinite(plan.baseWidth) && plan.baseWidth > 0 ? plan.baseWidth : 512;
+  const safeBaseH = Number.isFinite(plan.baseHeight) && plan.baseHeight > 0 ? plan.baseHeight : 512;
+  const safeDiffW =
+    Number.isFinite(plan.diffusionWidth) && plan.diffusionWidth > 0 ? plan.diffusionWidth : safeBaseW;
+  const safeDiffH =
+    Number.isFinite(plan.diffusionHeight) && plan.diffusionHeight > 0 ? plan.diffusionHeight : safeBaseH;
+
+  const baseRatio = (safeBaseW * safeBaseH) / (512 * 512);
+  const diffRatio = (safeDiffW * safeDiffH) / (512 * 512);
+  const samplerFactor =
+    form.sampler.includes('sde') || form.sampler === 'heun' ? 1.15 : 1.0;
+
+  const baseSeconds = form.steps * (0.75 * baseRatio ** 1.15) * samplerFactor;
+  const hiresSeconds = form.hiresFix
+    ? form.hiresSteps * (0.85 * diffRatio ** 1.35) * samplerFactor
+    : 0;
+  const vaeSeconds = 2 + 1.5 * diffRatio;
+  const upscaleSeconds = form.upscaleFactor > 0 ? 18 * diffRatio ** 1.15 : 0;
+  const perImage = baseSeconds + hiresSeconds + vaeSeconds + upscaleSeconds + 2;
+  const estimatedSeconds = Math.max(5, Math.round(perImage * Math.max(1, form.count)));
+
+  const estimatedVramGb = Math.min(
+    5.9,
+    Math.round(
+      (3.6 +
+        0.45 * Math.min(diffRatio, 4) +
+        (form.hiresFix ? 0.35 : 0) +
+        (form.upscaleFactor > 0 ? 0.3 : 0)) *
+        10,
+    ) / 10,
+  );
+  const estimatedRamGb =
+    Math.round(
+      (2.4 + 0.25 * Math.min(diffRatio, 4) + (form.upscaleFactor > 0 ? 0.45 : 0)) * 10,
+    ) / 10;
+
+  const risk: CostEstimate['risk'] =
+    estimatedSeconds <= 60 ? 'fast' : estimatedSeconds <= 120 ? 'moderate' : 'heavy';
+
+  return { estimatedSeconds, estimatedVramGb, estimatedRamGb, risk };
 }
 
 // ------------------------------------------------------------------ qualidade / estilo
@@ -372,9 +444,16 @@ export function qualityPresetPatch(
   preset: Exclude<QualityPresetId, 'custom'>,
   hasUpscaler: boolean,
 ): Partial<ComposerForm> {
-  if (preset === 'fast') return { hiresFix: false, upscaleFactor: 0 };
+  if (preset === 'fast') {
+    return {
+      steps: LIMITS.defaultSteps,
+      hiresFix: false,
+      upscaleFactor: 0,
+    };
+  }
   if (preset === 'standard') {
     return {
+      steps: LIMITS.defaultSteps,
       hiresFix: true,
       hiresScale: LIMITS.defaultHiresScale,
       hiresDenoise: LIMITS.defaultHiresDenoise,
@@ -382,18 +461,27 @@ export function qualityPresetPatch(
       upscaleFactor: 0,
     };
   }
+  // Máxima: Hires 1,5× + upscale 2× sem dobrar passos nem estourar 6 GB.
   return {
+    steps: LIMITS.defaultSteps,
     hiresFix: true,
-    hiresScale: 2,
+    hiresScale: LIMITS.defaultHiresScale,
     hiresDenoise: LIMITS.defaultHiresDenoise,
     hiresSteps: LIMITS.defaultHiresSteps,
     upscaleFactor: hasUpscaler ? 2 : 0,
+    count: 1,
   };
 }
 
 export function detectQualityPreset(form: ComposerForm): QualityPresetId {
   if (!form.hiresFix && form.upscaleFactor === 0) return 'fast';
-  if (form.hiresFix && form.upscaleFactor > 0) return 'max';
+  if (
+    form.hiresFix &&
+    form.hiresScale === LIMITS.defaultHiresScale &&
+    form.upscaleFactor > 0
+  ) {
+    return 'max';
+  }
   if (
     form.hiresFix &&
     form.hiresScale === LIMITS.defaultHiresScale &&
@@ -481,8 +569,8 @@ export function applyImageToForm(current: ComposerForm, image: ImageOut): Compos
     count: 1,
     seedMode: 'fixed',
     seedValue: String(image.seed),
-    steps: image.steps,
-    cfg: image.cfg,
+    steps: Math.min(LIMITS.maxStepsAbsolute, Math.max(LIMITS.minSteps, image.steps)),
+    cfg: Math.min(LIMITS.maxCfg, Math.max(LIMITS.minCfg, image.cfg)),
     sampler,
     scheduler,
     clipSkip: image.clip_skip ?? LIMITS.defaultClipSkip,

@@ -8,16 +8,17 @@ import { Lightbox } from './components/Lightbox/Lightbox';
 import { Toasts } from './components/Toasts/Toasts';
 import { Viewer } from './components/Viewer/Viewer';
 import { useStudio } from './hooks/useStudio';
-import { EXAMPLE_PROMPT } from './lib/constants';
+import { DEFAULT_PROFILE_LIMITS, EXAMPLE_PROMPT, LIMITS } from './lib/constants';
 import { applyImageToForm, loadForm, saveForm, type ComposerForm } from './lib/form';
-import { truncate } from './lib/format';
+import { formatDuration, truncate } from './lib/format';
 import type { GenerationOut, GenerationRequest, ImageOut } from './types';
 import styles from './App.module.css';
 
 type ConfirmState =
   | { kind: 'delete-image'; image: ImageOut }
   | { kind: 'delete-generation'; generation: GenerationOut }
-  | { kind: 'cancel-generation'; generation: GenerationOut };
+  | { kind: 'cancel-generation'; generation: GenerationOut }
+  | { kind: 'heavy-generation'; payload: GenerationRequest; estimatedSeconds: number };
 
 interface ConfirmContent {
   title: string;
@@ -121,7 +122,11 @@ export default function App() {
   }, [refreshAll, refreshHealth, refreshModels]);
 
   const handleGenerate = useCallback(
-    async (payload: GenerationRequest): Promise<GenerationOut | null> => {
+    async (payload: GenerationRequest, estimatedSeconds = 0): Promise<GenerationOut | null> => {
+      if (estimatedSeconds > LIMITS.heavyEstimateConfirmSeconds) {
+        setConfirm({ kind: 'heavy-generation', payload, estimatedSeconds });
+        return null;
+      }
       const generation = await submitGeneration(payload);
       if (generation) revealViewerOnNarrowScreen();
       return generation;
@@ -245,6 +250,9 @@ export default function App() {
                 : `A geração e suas ${count} imagens foram removidas.`,
           );
         }
+      } else if (confirm.kind === 'heavy-generation') {
+        const generation = await submitGeneration(confirm.payload);
+        if (generation) revealViewerOnNarrowScreen();
       } else {
         await cancelGeneration(confirm.generation.id);
       }
@@ -260,7 +268,9 @@ export default function App() {
     deleteImageById,
     notify,
     openLightbox,
+    revealViewerOnNarrowScreen,
     state.lightboxImage,
+    submitGeneration,
   ]);
 
   const confirmContent = useMemo<ConfirmContent | null>(() => {
@@ -303,6 +313,23 @@ export default function App() {
         confirmLabel: count > 1 ? `Excluir geração e ${count} imagens` : 'Excluir geração',
         cancelLabel: 'Manter geração',
         tone: 'danger',
+      };
+    }
+    if (confirm.kind === 'heavy-generation') {
+      return {
+        title: 'Configuração pesada — continuar?',
+        message: (
+          <p>
+            Esta geração está estimada em cerca de{' '}
+            <strong>{formatDuration(confirm.estimatedSeconds)}</strong> e pode pressionar a RAM/VRAM
+            em sistemas com 6 GB de VRAM / 8 GB de RAM. Para resultados rápidos (≤ 1 min), prefira{' '}
+            <strong>512 × 512</strong> com preset <strong>Padrão</strong> ou{' '}
+            <strong>Rápida</strong>.
+          </p>
+        ),
+        confirmLabel: 'Gerar mesmo assim',
+        cancelLabel: 'Ajustar parâmetros',
+        tone: 'primary',
       };
     }
     return {
@@ -361,6 +388,7 @@ export default function App() {
               serverOnline={serverOnline}
               activeJob={state.activeJob}
               submitting={submitting}
+              limits={state.system?.limits ?? DEFAULT_PROFILE_LIMITS}
               onGenerate={handleGenerate}
               onRefreshModels={refreshModels}
             />

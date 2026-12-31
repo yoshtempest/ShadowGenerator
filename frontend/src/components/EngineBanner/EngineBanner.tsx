@@ -24,17 +24,17 @@ export function EngineBanner({
   if (!backendDown && !engineDown && !healthFailed) return null;
 
   let tone: 'danger' | 'warning' = 'danger';
-  let title = 'Sem conexão com o servidor local';
+  let title = 'Sem conexão com o servidor local (backend)';
   let message =
     healthError ??
-    'Não foi possível falar com o backend do ShadowGenerator. Tentando reconectar automaticamente.';
+    'O WebSocket do backend do ShadowGenerator desconectou. Tentando reconectar automaticamente.';
   let Icon = ServerOffIcon;
   let command: string | null = './scripts/start.sh';
 
   if (engineDown && engine) {
     tone = 'warning';
     Icon = AlertTriangleIcon;
-    title = 'O motor de geração está offline';
+    title = 'O motor de geração (ComfyUI) está offline';
     message =
       engine.error ??
       `Não foi possível conectar ao ComfyUI em ${engine.url}. Verifique se o processo está em execução.`;

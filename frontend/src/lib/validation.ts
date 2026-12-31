@@ -1,6 +1,13 @@
-import { LIMITS, SAMPLER_OPTIONS, SCHEDULER_OPTIONS } from './constants';
+import type { ProfileLimits } from '../types';
+import {
+  DEFAULT_PROFILE_LIMITS,
+  LIMITS,
+  SAMPLER_OPTIONS,
+  SCHEDULER_OPTIONS,
+} from './constants';
 import {
   diffusionExceedsLimit,
+  estimateGenerationCost,
   parseSeedValue,
   planForForm,
   resolveDimensions,
@@ -15,11 +22,16 @@ export interface FormErrors {
   steps?: string;
   cfg?: string;
   hires?: string;
+  count?: string;
   sampling?: string;
   loras?: string;
 }
 
 export const MAX_PIXELS_LABEL = new Intl.NumberFormat('pt-BR').format(LIMITS.maxPixels);
+
+function formatMp(pixels: number): string {
+  return (pixels / 1_000_000).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+}
 
 export function validateDimensions(width: number, height: number): string | null {
   if (
@@ -51,7 +63,10 @@ export function validateDimensions(width: number, height: number): string | null
 const SAMPLERS = new Set(SAMPLER_OPTIONS.map((item) => item.value));
 const SCHEDULERS = new Set(SCHEDULER_OPTIONS.map((item) => item.value));
 
-export function validateForm(form: ComposerForm): FormErrors {
+export function validateForm(
+  form: ComposerForm,
+  limits: ProfileLimits = DEFAULT_PROFILE_LIMITS,
+): FormErrors {
   const errors: FormErrors = {};
 
   const prompt = form.prompt.trim();
@@ -70,12 +85,20 @@ export function validateForm(form: ComposerForm): FormErrors {
   if (sizeError) {
     errors.size = sizeError;
   } else {
-    const plan = planForForm(form);
-    if (diffusionExceedsLimit(plan)) {
+    const plan = planForForm(form, limits);
+    if (
+      form.hiresFix &&
+      width * height >= 512 * 768 &&
+      form.hiresScale > limits.max_hires_scale_large_base
+    ) {
+      errors.size =
+        `Com base de ${width} × ${height} px no perfil 6 GB, use Hires de no máximo ` +
+        `${limits.max_hires_scale_large_base.toLocaleString('pt-BR')}× (2× apenas em bases até 512 × 512 px).`;
+    } else if (diffusionExceedsLimit(plan, limits)) {
       errors.size =
         `Com Hires fix esta resolução passaria dos limites de difusão ` +
         `(${plan.diffusionWidth} × ${plan.diffusionHeight} px; máximo de ` +
-        `${LIMITS.maxDiffusionDimension} px por lado e 1,8 megapixel). ` +
+        `${limits.max_diffusion_dimension} px por lado e ${formatMp(limits.max_diffusion_pixels)} MP). ` +
         `Reduza a resolução base, o fator de hires ou escolha “Rápida”.`;
     }
   }
@@ -87,13 +110,17 @@ export function validateForm(form: ComposerForm): FormErrors {
   if (
     !Number.isInteger(form.steps) ||
     form.steps < LIMITS.minSteps ||
-    form.steps > LIMITS.maxSteps
+    form.steps > limits.max_steps
   ) {
-    errors.steps = `Os passos devem estar entre ${LIMITS.minSteps} e ${LIMITS.maxSteps}.`;
+    errors.steps = `Os passos base devem estar entre ${LIMITS.minSteps} e ${limits.max_steps} neste perfil.`;
   }
 
-  if (!Number.isFinite(form.cfg) || form.cfg < LIMITS.minCfg || form.cfg > LIMITS.maxCfg) {
-    errors.cfg = `O CFG deve estar entre ${LIMITS.minCfg} e ${LIMITS.maxCfg}.`;
+  if (
+    !Number.isFinite(form.cfg) ||
+    form.cfg < LIMITS.minCfg ||
+    form.cfg > limits.max_cfg
+  ) {
+    errors.cfg = `O CFG deve estar entre ${LIMITS.minCfg} e ${limits.max_cfg} (acima de 12 degrada a imagem).`;
   }
 
   if (!SAMPLERS.has(form.sampler)) {
@@ -109,6 +136,7 @@ export function validateForm(form: ComposerForm): FormErrors {
   }
 
   if (form.hiresFix) {
+    const totalSteps = form.steps + form.hiresSteps;
     if (
       !Number.isFinite(form.hiresScale) ||
       form.hiresScale < LIMITS.minHiresScale ||
@@ -124,14 +152,29 @@ export function validateForm(form: ComposerForm): FormErrors {
     } else if (
       !Number.isInteger(form.hiresSteps) ||
       form.hiresSteps < LIMITS.minSteps ||
-      form.hiresSteps > LIMITS.maxSteps
+      form.hiresSteps > limits.max_hires_steps
     ) {
-      errors.hires = `Os passos do Hires fix devem estar entre ${LIMITS.minSteps} e ${LIMITS.maxSteps}.`;
+      errors.hires = `Os passos do Hires fix devem estar entre ${LIMITS.minSteps} e ${limits.max_hires_steps} neste perfil.`;
+    } else if (totalSteps > limits.max_total_steps) {
+      errors.hires = `Total combinado de passos (${totalSteps}) excede o limite de ${limits.max_total_steps}. Reduza os passos base ou do Hires.`;
+    } else if (
+      form.upscaleFactor > 0 &&
+      form.hiresScale > 1.5 &&
+      !limits.allow_hires_above_1_5_with_upscale
+    ) {
+      errors.hires =
+        'Não combine Hires acima de 1,5× com upscale no perfil 6 GB / 8 GB RAM.';
     }
   }
 
   if (!(LIMITS.upscaleFactors as readonly number[]).includes(form.upscaleFactor)) {
     errors.hires = 'O fator de upscale deve ser 0, 2 ou 4.';
+  }
+
+  if (form.upscaleFactor > 0 && form.count > limits.max_count_upscale) {
+    errors.count = `Com upscale ativo no perfil 6 GB, gere no máximo ${limits.max_count_upscale} imagem por vez.`;
+  } else if (form.hiresFix && form.count > limits.max_count_hires) {
+    errors.count = `Com Hires fix ativo no perfil 6 GB, gere no máximo ${limits.max_count_hires} imagens por vez.`;
   }
 
   if (form.loras.length > LIMITS.maxLoras) {
@@ -158,6 +201,36 @@ export function validateForm(form: ComposerForm): FormErrors {
   }
 
   return errors;
+}
+
+export function getFormWarnings(
+  form: ComposerForm,
+  limits: ProfileLimits = DEFAULT_PROFILE_LIMITS,
+): string[] {
+  const warnings: string[] = [];
+  if (form.cfg > limits.warn_cfg && form.cfg <= limits.max_cfg) {
+    warnings.push(
+      `CFG ${form.cfg.toLocaleString('pt-BR')} é alto: valores acima de ${limits.warn_cfg} tendem a saturar cores. 6 a 8 costuma render melhor.`,
+    );
+  }
+  const totalSteps = form.steps + (form.hiresFix ? form.hiresSteps : 0);
+  if (totalSteps > limits.warn_total_steps && totalSteps <= limits.max_total_steps) {
+    warnings.push(
+      `Total de ${totalSteps} passos (acima de ${limits.warn_total_steps}): aumenta o tempo sem ganho proporcional de detalhe.`,
+    );
+  }
+  if (/transparent\s+background/i.test(form.prompt)) {
+    warnings.push(
+      'O SD 1.5 não gera transparência real (canal alfa); prefira um fundo simples (ex.: solid white background) e remova o fundo depois.',
+    );
+  }
+  const estimate = estimateGenerationCost(form, limits);
+  if (estimate.estimatedSeconds > 120) {
+    warnings.push(
+      'Configuração pesada para 6 GB VRAM / 8 GB RAM: pode passar de 2 minutos. Para ficar abaixo de 1 minuto, use 512 × 512 com Padrão ou Rápida.',
+    );
+  }
+  return warnings;
 }
 
 export function hasErrors(errors: FormErrors): boolean {

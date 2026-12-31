@@ -86,6 +86,8 @@ export function useStudio(): StudioController {
   const generationsOffsetRef = useRef(0);
   const notifiedFinishRef = useRef<Set<string>>(new Set());
   const socketStatusRef = useRef<SocketStatus>('connecting');
+  const engineOfflineNotifiedRef = useRef(false);
+  const engineOfflineSinceRef = useRef<number | null>(null);
 
   const setLoadError = useCallback((key: ResourceKey, message: string | null) => {
     setLoadErrors((previous) => (previous[key] === message ? previous : { ...previous, [key]: message }));
@@ -223,13 +225,24 @@ export function useStudio(): StudioController {
         setLoadError('health', null);
         if (previous && previous.online !== next.online) {
           if (next.online) {
-            notify('success', 'Motor reconectado', 'O ComfyUI voltou a responder. Pronto para gerar.');
+            const wasNotified = engineOfflineNotifiedRef.current;
+            const offlineMs = engineOfflineSinceRef.current
+              ? Date.now() - engineOfflineSinceRef.current
+              : 0;
+            engineOfflineNotifiedRef.current = false;
+            engineOfflineSinceRef.current = null;
+            // Só notifica reconexão se o offline foi real e notificado (não após oscilação breve).
+            if (wasNotified && offlineMs >= 5000) {
+              notify('success', 'ComfyUI reconectado', 'O motor de geração voltou a responder.');
+            }
             void refreshModelsIfLoaded();
           } else {
+            engineOfflineSinceRef.current = Date.now();
+            engineOfflineNotifiedRef.current = true;
             notify(
               'error',
-              'Motor de geração offline',
-              next.error ?? 'Não foi possível falar com o ComfyUI.',
+              'Motor ComfyUI offline',
+              next.error ?? 'O ComfyUI deixou de responder após múltiplas tentativas.',
             );
           }
         }
@@ -286,8 +299,8 @@ export function useStudio(): StudioController {
     if (previous === 'online' && socketStatus === 'offline') {
       notify(
         'error',
-        'Conexão com o servidor perdida',
-        'Tentando reconectar automaticamente. O progresso será sincronizado ao voltar.',
+        'Conexão com o servidor local perdida',
+        'O WebSocket do backend desconectou. Reconectando automaticamente…',
       );
     }
     previousSocketStatusRef.current = socketStatus;

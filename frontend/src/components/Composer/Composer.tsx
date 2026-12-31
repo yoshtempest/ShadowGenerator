@@ -10,6 +10,7 @@ import {
 import {
   CUSTOM_RESOLUTION_ID,
   DEFAULT_NEGATIVE_PROMPT,
+  DEFAULT_PROFILE_LIMITS,
   EMBEDDED_VAE,
   LIMITS,
   PROMPT_EXAMPLES,
@@ -25,6 +26,7 @@ import {
   composeBuilderPrompt,
   detectQualityPreset,
   estimateClipTokens,
+  estimateGenerationCost,
   planForForm,
   qualityPresetPatch,
   resolveDimensions,
@@ -33,16 +35,18 @@ import {
 import {
   familyLabel,
   formatBytes,
+  formatDuration,
   formatNumber,
   friendlyModelName,
   samplerLabel,
 } from '../../lib/format';
-import { validateForm } from '../../lib/validation';
+import { getFormWarnings, validateForm } from '../../lib/validation';
 import type {
   AssetInfo,
   GenerationOut,
   GenerationRequest,
   ModelInfo,
+  ProfileLimits,
 } from '../../types';
 import {
   CheckIcon,
@@ -75,7 +79,8 @@ interface ComposerProps {
   serverOnline: boolean;
   activeJob: GenerationOut | null;
   submitting: boolean;
-  onGenerate: (payload: GenerationRequest) => Promise<GenerationOut | null>;
+  limits?: ProfileLimits;
+  onGenerate: (payload: GenerationRequest, estimatedSeconds?: number) => Promise<GenerationOut | null>;
   onRefreshModels: () => Promise<boolean>;
 }
 
@@ -168,6 +173,7 @@ export function Composer({
   serverOnline,
   activeJob,
   submitting,
+  limits = DEFAULT_PROFILE_LIMITS,
   onGenerate,
   onRefreshModels,
 }: ComposerProps) {
@@ -186,10 +192,12 @@ export function Composer({
     [supportedModels, form.model],
   );
 
-  const errors = useMemo(() => validateForm(form), [form]);
+  const errors = useMemo(() => validateForm(form, limits), [form, limits]);
+  const warnings = useMemo(() => getFormWarnings(form, limits), [form, limits]);
   const isCustom = form.resolutionId === CUSTOM_RESOLUTION_ID;
   const { width, height } = resolveDimensions(form);
-  const plan = useMemo(() => planForForm(form), [form]);
+  const plan = useMemo(() => planForForm(form, limits), [form, limits]);
+  const estimate = useMemo(() => estimateGenerationCost(form, limits), [form, limits]);
   const pixelProduct = width * height;
   const hasSizeError = Boolean(errors.size);
   const showPromptError = Boolean(errors.prompt) && attempted;
@@ -286,7 +294,7 @@ export function Composer({
 
   const submit = useCallback(async () => {
     if (submitBlocker.disabled) return;
-    const currentErrors = validateForm(form);
+    const currentErrors = validateForm(form, limits);
     if (Object.values(currentErrors).some(Boolean)) {
       setAttempted(true);
       window.requestAnimationFrame(() => {
@@ -297,8 +305,8 @@ export function Composer({
       return;
     }
     setAttempted(false);
-    await onGenerate(buildGenerationRequest(form));
-  }, [form, onGenerate, submitBlocker.disabled]);
+    await onGenerate(buildGenerationRequest(form), estimate.estimatedSeconds);
+  }, [estimate.estimatedSeconds, form, limits, onGenerate, submitBlocker.disabled]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -362,8 +370,8 @@ export function Composer({
     promptRef.current?.focus();
   }, [builderPreview, onChange]);
 
-  const stepsFill = `${((form.steps - LIMITS.minSteps) / (LIMITS.maxSteps - LIMITS.minSteps)) * 100}%`;
-  const cfgFill = `${((form.cfg - LIMITS.minCfg) / (LIMITS.maxCfg - LIMITS.minCfg)) * 100}%`;
+  const stepsFill = `${((Math.min(form.steps, limits.max_steps) - LIMITS.minSteps) / Math.max(1, limits.max_steps - LIMITS.minSteps)) * 100}%`;
+  const cfgFill = `${((Math.min(form.cfg, limits.max_cfg) - LIMITS.minCfg) / Math.max(1, limits.max_cfg - LIMITS.minCfg)) * 100}%`;
   const hiresScaleFill = `${((form.hiresScale - LIMITS.minHiresScale) / (LIMITS.maxHiresScale - LIMITS.minHiresScale)) * 100}%`;
   const hiresDenoiseFill = `${((form.hiresDenoise - LIMITS.minHiresDenoise) / (LIMITS.maxHiresDenoise - LIMITS.minHiresDenoise)) * 100}%`;
   const seedSummary =
@@ -901,6 +909,25 @@ export function Composer({
           {form.upscaleFactor > 0 &&
             ` · Upscale ${form.upscaleFactor}×${form.upscaler ? ` (${form.upscaler})` : defaultUpscaler ? ` (${defaultUpscaler})` : ''}`}
         </p>
+        <div className={styles.estimateBar} data-risk={estimate.risk}>
+          <span>
+            Estimativa: <strong>~{formatDuration(estimate.estimatedSeconds)}</strong> · ~
+            {estimate.estimatedVramGb.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} GB VRAM · ~
+            {estimate.estimatedRamGb.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} GB RAM
+          </span>
+          <span className={styles.profileTag}>
+            {limits.profile === 'low' ? 'Perfil 6 GB / 8 GB' : 'Perfil balanceado'}
+          </span>
+        </div>
+        {warnings.length > 0 && (
+          <div className={styles.warningsList} role="status">
+            {warnings.map((warning) => (
+              <p key={warning} className={styles.warningText}>
+                {warning}
+              </p>
+            ))}
+          </div>
+        )}
         {form.upscaleFactor > 0 && !hasUpscaler && (
           <p className={styles.warningText}>
             Nenhum modelo de upscale instalado. Rode <code>./scripts/download_models.sh</code>{' '}
@@ -910,6 +937,16 @@ export function Composer({
         {errors.hires && (
           <p className={styles.error} role="alert">
             {errors.hires}
+          </p>
+        )}
+        {errors.steps && (
+          <p className={styles.error} role="alert">
+            {errors.steps}
+          </p>
+        )}
+        {errors.cfg && (
+          <p className={styles.error} role="alert">
+            {errors.cfg}
           </p>
         )}
       </fieldset>
@@ -949,6 +986,11 @@ export function Composer({
               : `${form.count} imagens em sequência, com seeds consecutivas (variações).`}
           </p>
         </div>
+        {errors.count && (
+          <p className={styles.error} role="alert">
+            {errors.count}
+          </p>
+        )}
       </div>
 
       {/* ---------------------------------------------------------------- avançado */}
@@ -1049,9 +1091,9 @@ export function Composer({
                     id="steps"
                     type="range"
                     min={LIMITS.minSteps}
-                    max={LIMITS.maxSteps}
+                    max={limits.max_steps}
                     step={1}
-                    value={form.steps}
+                    value={Math.min(form.steps, limits.max_steps)}
                     onChange={(event) => onChange({ steps: Number(event.target.value) })}
                     className={styles.slider}
                     style={{ '--fill': stepsFill } as CSSProperties}
@@ -1059,9 +1101,9 @@ export function Composer({
                   />
                   <div className={styles.rangeLabels}>
                     <span>1</span>
-                    <span>{LIMITS.maxSteps}</span>
+                    <span>{limits.max_steps}</span>
                   </div>
-                  <p className={styles.help}>Mais passos refinam detalhes, mas levam mais tempo.</p>
+                  <p className={styles.help}>Padrão: 20 passos. Acima de 30 raramente compensa o tempo.</p>
                 </div>
 
                 <div className={styles.sliderField}>
@@ -1077,9 +1119,9 @@ export function Composer({
                     id="cfg"
                     type="range"
                     min={LIMITS.minCfg}
-                    max={LIMITS.maxCfg}
+                    max={limits.max_cfg}
                     step={0.5}
-                    value={form.cfg}
+                    value={Math.min(form.cfg, limits.max_cfg)}
                     onChange={(event) => onChange({ cfg: Number(event.target.value) })}
                     className={styles.slider}
                     style={{ '--fill': cfgFill } as CSSProperties}
@@ -1087,9 +1129,9 @@ export function Composer({
                   />
                   <div className={styles.rangeLabels}>
                     <span>{LIMITS.minCfg}</span>
-                    <span>{LIMITS.maxCfg}</span>
+                    <span>{limits.max_cfg}</span>
                   </div>
-                  <p className={styles.help}>Obediência ao prompt. 6 a 8 costuma funcionar bem.</p>
+                  <p className={styles.help}>Obediência ao prompt. 6 a 8 é o ideal; acima de 9 avisa.</p>
                 </div>
               </div>
 
@@ -1283,13 +1325,13 @@ export function Composer({
                         id="hires-steps"
                         type="number"
                         min={LIMITS.minSteps}
-                        max={LIMITS.maxSteps}
+                        max={limits.max_hires_steps}
                         step={1}
                         value={form.hiresSteps}
                         onChange={(event) =>
                           onChange({
                             hiresSteps: Math.min(
-                              LIMITS.maxSteps,
+                              limits.max_hires_steps,
                               Math.max(
                                 LIMITS.minSteps,
                                 Number.isFinite(Number(event.target.value))
@@ -1301,7 +1343,7 @@ export function Composer({
                         }
                         className={styles.numberInput}
                       />
-                      <span className={styles.help}>Recomendado: 12 a 20.</span>
+                      <span className={styles.help}>Recomendado: 10 a 12 (máx. {limits.max_hires_steps}).</span>
                     </div>
                   </>
                 )}
@@ -1370,8 +1412,8 @@ export function Composer({
                   )}
                 </div>
                 <p className={styles.help}>
-                  O upscale roda após o Hires e reduz para a saída final dentro de 2048 px e
-                  4 megapixels para caber em 6 GB.
+                  O upscale roda após o Hires e ajusta a saída dentro de {limits.max_output_dimension} px
+                  para caber com folga em 6 GB de VRAM / 8 GB de RAM.
                 </p>
               </div>
 

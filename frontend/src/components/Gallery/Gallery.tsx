@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { GenerationOut, ImageOut } from '../../types';
-import { STATUS_LABELS } from '../../lib/constants';
+import { STAGE_LABELS, STATUS_LABELS } from '../../lib/constants';
 import {
   formatCfgValue,
   formatDateTime,
@@ -477,30 +477,40 @@ export function Gallery({
                             <span>
                               {isQueued
                                 ? 'Aguardando na fila'
-                                : generation.current_step === 0
-                                  ? 'Preparando o modelo…'
-                                  : `Etapa ${generation.current_step} de ${Math.max(generation.total_steps, generation.steps * generation.count)}`}
+                                : (() => {
+                                    const st = generation.stage ?? 'preparing';
+                                    const lbl =
+                                      generation.stage_label ?? STAGE_LABELS[st] ?? 'Gerando';
+                                    if (st === 'base' || st === 'hires') {
+                                      return `${lbl} · Etapa ${generation.current_step} de ${Math.max(generation.total_steps, generation.steps * generation.count)}`;
+                                    }
+                                    return `${lbl}…`;
+                                  })()}
                             </span>
-                            <strong>{isQueued ? '—' : formatPercent(generation.progress)}</strong>
+                            <strong>
+                              {isQueued ? '—' : formatPercent(Math.min(99, generation.progress))}
+                            </strong>
                           </div>
                           <div
                             className={styles.genProgressTrack}
                             role="progressbar"
                             aria-valuemin={0}
                             aria-valuemax={100}
-                            aria-valuenow={Math.round(generation.progress)}
+                            aria-valuenow={Math.round(Math.min(99, generation.progress))}
                             aria-label="Progresso da geração"
                           >
                             <div
                               className={`${styles.genProgressFill} ${
-                                isQueued || generation.progress <= 0
+                                isQueued || generation.progress <= 1
                                   ? styles.genProgressIndeterminate
                                   : ''
                               }`}
                               style={
-                                isQueued || generation.progress <= 0
+                                isQueued || generation.progress <= 1
                                   ? undefined
-                                  : { width: `${Math.min(100, Math.max(0, generation.progress))}%` }
+                                  : {
+                                      width: `${Math.min(99, Math.max(0, generation.progress))}%`,
+                                    }
                               }
                             />
                           </div>
@@ -521,7 +531,9 @@ export function Gallery({
 
                       {generation.status === 'cancelled' && (
                         <p className={styles.genNote}>
-                          Geração cancelada antes de concluir. Nenhuma imagem foi salva.
+                          {generation.images.length > 0
+                            ? `Geração cancelada. ${generation.images.length} ${generation.images.length === 1 ? 'imagem já concluída foi mantida' : 'imagens já concluídas foram mantidas'}.`
+                            : 'Geração cancelada antes de concluir. Nenhuma imagem foi salva.'}
                         </p>
                       )}
 

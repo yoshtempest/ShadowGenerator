@@ -2,6 +2,30 @@
 
 export type GenerationStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
+export type GenerationStage =
+  | 'queued'
+  | 'preparing'
+  | 'base'
+  | 'hires'
+  | 'vae'
+  | 'upscale'
+  | 'saving'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface GenerationMetrics {
+  estimated_seconds?: number;
+  total_duration_s?: number;
+  stage_durations_s?: Record<string, number>;
+  tiled_vae?: boolean;
+  min_ram_available_mb?: number | null;
+  max_swap_used_mb?: number | null;
+  swap_active?: boolean;
+  memory_profile?: string;
+  reason?: string;
+}
+
 export interface LoraOut {
   name: string;
   strength_model: number;
@@ -39,6 +63,7 @@ export interface ImageOut {
   upscale_factor: number;
   upscaler: string | null;
   loras: LoraOut[];
+  metrics?: GenerationMetrics | null;
   url: string;
   thumbnail_url: string;
   download_url: string;
@@ -47,6 +72,8 @@ export interface ImageOut {
 export interface GenerationOut {
   id: string;
   status: GenerationStatus;
+  stage?: GenerationStage | string;
+  stage_label?: string;
   mode: string;
   prompt: string;
   original_prompt: string;
@@ -79,6 +106,7 @@ export interface GenerationOut {
   current_image: number;
   queue_position: number | null;
   error: string | null;
+  metrics?: GenerationMetrics | null;
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
@@ -130,6 +158,8 @@ export interface ModelListOut {
 
 export interface EngineStatus {
   online: boolean;
+  busy?: boolean;
+  consecutive_failures?: number;
   url: string;
   version: string | null;
   device_name: string | null;
@@ -137,6 +167,33 @@ export interface EngineStatus {
   vram_free_mb: number | null;
   error: string | null;
   checked_at: string;
+}
+
+export interface ProfileLimits {
+  profile: string;
+  max_steps: number;
+  max_hires_steps: number;
+  max_total_steps: number;
+  max_cfg: number;
+  warn_cfg: number;
+  warn_total_steps: number;
+  max_diffusion_dimension: number;
+  max_diffusion_pixels: number;
+  max_output_dimension: number;
+  max_output_pixels: number;
+  max_hires_scale_large_base: number;
+  allow_hires_above_1_5_with_upscale: boolean;
+  max_count_hires: number;
+  max_count_upscale: number;
+}
+
+export interface SystemResources {
+  profile: string;
+  ram_total_mb: number | null;
+  ram_available_mb: number | null;
+  swap_total_mb: number | null;
+  swap_used_mb: number | null;
+  limits: ProfileLimits;
 }
 
 export interface QueueStats {
@@ -150,6 +207,7 @@ export interface HealthResponse {
   version: string;
   engine: EngineStatus;
   queue: QueueStats;
+  system?: SystemResources | null;
 }
 
 export interface ImageListOut {
@@ -194,6 +252,8 @@ export interface GenerationRequest {
 export interface ProgressEventData {
   id: string;
   status: GenerationStatus;
+  stage?: GenerationStage | string;
+  stage_label?: string;
   progress: number;
   current_step: number;
   current_image: number;
@@ -207,6 +267,7 @@ export type StudioEvent =
   | { type: 'generation.created'; data: { generation: GenerationOut } }
   | { type: 'generation.updated'; data: { generation: GenerationOut } }
   | { type: 'generation.progress'; data: ProgressEventData }
+  | { type: 'generation.stage'; data: ProgressEventData }
   | { type: 'generation.deleted'; data: { id: string; image_ids: string[] } }
   | { type: 'image.created'; data: { image: ImageOut } }
   | { type: 'image.deleted'; data: { id: string; generation_id: string } }

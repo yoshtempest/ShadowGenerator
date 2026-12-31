@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { GenerationOut, ImageOut } from '../../types';
-import { formatClock, formatPercent, truncate } from '../../lib/format';
+import { STAGE_HINTS, STAGE_LABELS } from '../../lib/constants';
+import { formatClock, formatDuration, formatPercent, truncate } from '../../lib/format';
 import { imageMetaItems } from '../../lib/metadata';
 import {
   DownloadIcon,
@@ -55,26 +56,46 @@ interface ActiveViewProps {
 function ActiveView({ job, cancelling, onCancel }: ActiveViewProps) {
   const now = useNow(true);
   const isQueued = job.status === 'queued';
-  const percent = Math.min(100, Math.max(0, job.progress));
+  // Nunca mostra 100% enquanto a geração ainda está em execução (só ao concluir e salvar).
+  const percent = isQueued ? 0 : Math.min(99, Math.max(0, job.progress));
   const totalSteps = Math.max(job.total_steps, job.steps * job.count, 1);
   const totalImages = Math.max(job.count, 1);
   const currentImage = Math.min(totalImages, Math.max(1, job.current_image + 1));
-  const preparing = !isQueued && job.current_step === 0;
+  const stage = job.stage ?? (isQueued ? 'queued' : job.current_step === 0 ? 'preparing' : 'base');
+  const stageTitle = job.stage_label ?? STAGE_LABELS[stage] ?? 'Gerando';
+  const preparing = !isQueued && stage === 'preparing';
+  const postProcessing =
+    !isQueued && (stage === 'vae' || stage === 'upscale' || stage === 'saving');
   const elapsed = isQueued
     ? elapsedSecondsSince(job.created_at, now)
     : elapsedSecondsSince(job.started_at ?? job.created_at, now);
+  const estimatedTotal = job.metrics?.estimated_seconds;
 
   const title = isQueued
     ? 'Aguardando na fila'
-    : preparing
-      ? 'Preparando a geração…'
-      : 'Sua imagem está tomando forma';
+    : cancelling
+      ? 'Cancelando geração…'
+      : postProcessing
+        ? `${stageTitle}…`
+        : preparing
+          ? 'Preparando a geração…'
+          : 'Sua imagem está tomando forma';
+
   const outputLabel = `${job.output_width ?? job.width} × ${job.output_height ?? job.height}`;
   const description = isQueued
     ? `Posição ${job.queue_position ?? '—'} na fila. A geração começa assim que a GPU estiver livre.`
-    : preparing
-      ? 'Carregando o modelo e iniciando os primeiros passos. A primeira geração pode levar alguns segundos a mais.'
-      : `${job.count === 1 ? 'Uma imagem' : `${job.count} imagens`} de ${outputLabel}, com ${totalSteps} passos no total.${job.hires_fix ? ' Inclui segunda passada (Hires fix).' : ''}`;
+    : cancelling
+      ? 'Interrompendo o ComfyUI e liberando a fila…'
+      : postProcessing
+        ? (STAGE_HINTS[stage] ?? 'Finalizando a imagem… aguarde alguns instantes.')
+        : preparing
+          ? 'Carregando o modelo e iniciando os primeiros passos. A primeira geração pode levar alguns segundos a mais.'
+          : `${STAGE_HINTS[stage] ?? ''} ${job.count === 1 ? 'Saída' : `${job.count} imagens`} ${outputLabel} (${totalSteps} passos no total).`;
+
+  const timeValue =
+    !isQueued && estimatedTotal && estimatedTotal > 0
+      ? `${formatClock(elapsed)} / ~${formatDuration(estimatedTotal)}`
+      : formatClock(elapsed);
 
   const stats = isQueued
     ? [
@@ -83,24 +104,34 @@ function ActiveView({ job, cancelling, onCancel }: ActiveViewProps) {
         { label: 'Tempo de espera', value: formatClock(elapsed) },
       ]
     : [
-        { label: 'Etapa', value: `${job.current_step} de ${totalSteps}` },
+        {
+          label: 'Estágio',
+          value:
+            stage === 'base' || stage === 'hires'
+              ? `${stageTitle} (${job.current_step}/${totalSteps})`
+              : stageTitle,
+        },
         { label: 'Imagem', value: `${currentImage} de ${totalImages}` },
-        { label: 'Tempo', value: formatClock(elapsed) },
+        { label: 'Tempo / est.', value: timeValue },
       ];
 
-  const progressLabel = isQueued ? 'Na fila' : preparing ? 'Iniciando…' : formatPercent(percent);
-  const indeterminate = isQueued || percent <= 0;
+  const progressLabel = isQueued
+    ? 'Na fila'
+    : preparing
+      ? 'Iniciando…'
+      : `${stageTitle} · ${formatPercent(percent)}`;
+  const indeterminate = isQueued || percent <= 1;
 
   return (
     <div className={styles.progressStage}>
       <div className={styles.progressTop}>
         <span className={styles.liveChip}>
           <span className={styles.liveDot} aria-hidden="true" />
-          {isQueued ? 'Na fila' : preparing ? 'Preparando' : 'Gerando agora'}
+          {isQueued ? 'Na fila' : cancelling ? 'Cancelando' : stageTitle}
         </span>
         <span className={styles.progressMeta}>
-          {job.output_width ?? job.width} × {job.output_height ?? job.height} · {job.total_steps || job.steps}{' '}
-          passos · CFG {formatCfg(job.cfg)}
+          {job.output_width ?? job.width} × {job.output_height ?? job.height} ·{' '}
+          {job.total_steps || job.steps} passos · CFG {formatCfg(job.cfg)}
         </span>
       </div>
 
@@ -117,7 +148,7 @@ function ActiveView({ job, cancelling, onCancel }: ActiveViewProps) {
 
       <div className={styles.progressPanel}>
         <div className={styles.progressBarHeader}>
-          <span>Progresso</span>
+          <span>{stageTitle}</span>
           <strong>{progressLabel}</strong>
         </div>
         <div
@@ -127,7 +158,7 @@ function ActiveView({ job, cancelling, onCancel }: ActiveViewProps) {
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(percent)}
-          aria-valuetext={`${progressLabel}, ${percent.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} por cento`}
+          aria-valuetext={`${stageTitle}, ${percent.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} por cento`}
         >
           <div
             className={`${styles.progressFill} ${indeterminate ? styles.progressFillIndeterminate : ''}`}
@@ -139,7 +170,7 @@ function ActiveView({ job, cancelling, onCancel }: ActiveViewProps) {
           {stats.map((stat) => (
             <div key={stat.label} className={styles.progressStat}>
               <dt>{stat.label}</dt>
-              <dd>{stat.value}</dd>
+              <dd title={stat.value}>{stat.value}</dd>
             </div>
           ))}
         </dl>
@@ -155,7 +186,7 @@ function ActiveView({ job, cancelling, onCancel }: ActiveViewProps) {
         {cancelling ? 'Cancelando…' : 'Cancelar geração'}
       </button>
       <p className={styles.cancelHint}>
-        Você pode continuar ajustando o formulário enquanto a GPU trabalha.
+        A barra só chega a 100% depois que a imagem é salva no disco e liberada na galeria.
       </p>
     </div>
   );

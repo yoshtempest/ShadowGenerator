@@ -11,7 +11,7 @@ interface HeaderProps {
   onRefresh: () => void;
 }
 
-type Tone = 'online' | 'danger' | 'pending';
+type Tone = 'online' | 'busy' | 'danger' | 'pending';
 
 interface StatusView {
   tone: Tone;
@@ -23,15 +23,16 @@ interface StatusView {
 function describeStatus(
   engine: EngineStatus | null,
   socketStatus: SocketStatus,
+  queue: QueueStats,
   checking: boolean,
 ): StatusView {
   if (socketStatus === 'offline') {
     return {
       tone: 'danger',
       label: 'Servidor offline',
-      detail: 'Tentando reconectar',
+      detail: 'Backend desconectado · reconectando',
       title:
-        'Sem conexão com o backend do ShadowGenerator. Verifique se o servidor local está em execução.',
+        'Sem conexão WebSocket com o backend local do ShadowGenerator. Verifique se o servidor FastAPI está em execução.',
     };
   }
 
@@ -51,6 +52,14 @@ function describeStatus(
     .join(' · ');
 
   if (engine.online) {
+    if (engine.busy || queue.running > 0) {
+      return {
+        tone: 'busy',
+        label: 'Motor ocupado',
+        detail: device ? `Gerando · ${device}` : 'Gerando imagem…',
+        title: `ComfyUI ocupado gerando imagem (${details}). Clique para atualizar o status.`,
+      };
+    }
     const detailParts = [device, engine.vram_total_mb ? formatVram(engine.vram_total_mb) : null].filter(
       Boolean,
     );
@@ -64,14 +73,14 @@ function describeStatus(
 
   return {
     tone: 'danger',
-    label: 'Motor offline',
-    detail: 'ComfyUI não responde',
+    label: 'ComfyUI offline',
+    detail: 'Motor não responde',
     title: `${engine.error ?? 'ComfyUI não respondeu.'} Endereço: ${engine.url}. Clique para verificar novamente.`,
   };
 }
 
 export function Header({ engine, socketStatus, queue, checking, onRefresh }: HeaderProps) {
-  const view = describeStatus(engine, socketStatus, checking);
+  const view = describeStatus(engine, socketStatus, queue, checking);
   const spinning = checking || socketStatus === 'connecting';
 
   return (

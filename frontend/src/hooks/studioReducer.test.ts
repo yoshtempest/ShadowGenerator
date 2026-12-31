@@ -449,6 +449,29 @@ describe('eventos de geração e imagem', () => {
     expect(state.activeJob?.progress).toBe(10);
   });
 
+  it('generation.stage atualiza estágio e mantém progresso limitado a 99% enquanto running', () => {
+    const running = makeGeneration('gen-1', { status: 'running', progress: 50 });
+    const base = stateWith({ generations: [running], generationsTotal: 1, activeJob: running });
+    const action = actionForEvent({
+      type: 'generation.stage',
+      data: {
+        id: 'gen-1',
+        status: 'running',
+        stage: 'vae',
+        stage_label: 'Decodificando VAE',
+        progress: 100,
+        current_step: 20,
+        current_image: 0,
+        total_steps: 20,
+      },
+    });
+    expect(action).not.toBeNull();
+    const state = apply(base, action!);
+    expect(state.activeJob?.stage).toBe('vae');
+    expect(state.activeJob?.stage_label).toBe('Decodificando VAE');
+    expect(state.activeJob?.progress).toBe(99);
+  });
+
   it('image/created insere no topo sem duplicar e só seleciona sem job ativo', () => {
     const first = makeImage('img-1');
     const second = makeImage('img-2');

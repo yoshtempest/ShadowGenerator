@@ -12,10 +12,12 @@ import type {
   SocketStatus,
   StudioEvent,
   StylePresetInfo,
+  SystemResources,
 } from '../types';
 
 export interface StudioState {
   engine: EngineStatus | null;
+  system: SystemResources | null;
   queue: QueueStats;
   models: ModelInfo[];
   defaultModel: string | null;
@@ -42,6 +44,7 @@ export interface StudioState {
 
 export const initialStudioState: StudioState = {
   engine: null,
+  system: null,
   queue: { queued: 0, running: 0 },
   models: [],
   defaultModel: null,
@@ -169,6 +172,7 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
       return {
         ...state,
         engine: action.health.engine,
+        system: action.health.system ?? state.system,
         queue: action.health.queue,
       };
 
@@ -249,7 +253,15 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
 
     case 'generations/loaded': {
       const generations = dedupeById(action.items);
-      const activeJob = state.activeJob ?? pickActiveJob(generations);
+      let activeJob = state.activeJob;
+      if (activeJob) {
+        const refreshed = generations.find((item) => item.id === activeJob?.id);
+        if (refreshed) {
+          activeJob = isActiveStatus(refreshed.status) ? refreshed : pickActiveJob(generations);
+        }
+      } else {
+        activeJob = pickActiveJob(generations);
+      }
       return {
         ...state,
         generations,
@@ -322,12 +334,17 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         // Progresso atrasado de um job já finalizado não deve reativá-lo.
         return state;
       }
+      // Nunca exibe 100% enquanto ainda está em execução.
+      const safeProgress =
+        data.status === 'running' ? Math.min(99, data.progress) : data.progress;
       const generations = state.generations.map((generation) =>
         generation.id === data.id
           ? {
               ...generation,
               status: data.status,
-              progress: data.progress,
+              stage: data.stage ?? generation.stage,
+              stage_label: data.stage_label ?? generation.stage_label,
+              progress: safeProgress,
               current_step: data.current_step,
               current_image: data.current_image,
               total_steps: data.total_steps,
@@ -339,7 +356,9 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         activeJob = {
           ...activeJob,
           status: data.status,
-          progress: data.progress,
+          stage: data.stage ?? activeJob.stage,
+          stage_label: data.stage_label ?? activeJob.stage_label,
+          progress: safeProgress,
           current_step: data.current_step,
           current_image: data.current_image,
           total_steps: data.total_steps,
@@ -414,6 +433,7 @@ export function actionForEvent(event: StudioEvent): StudioAction | null {
     case 'generation.updated':
       return { type: 'generation/upsert', generation: event.data.generation };
     case 'generation.progress':
+    case 'generation.stage':
       return { type: 'generation/progress', data: event.data };
     case 'generation.deleted':
       return { type: 'generation/removed', id: event.data.id, imageIds: event.data.image_ids };

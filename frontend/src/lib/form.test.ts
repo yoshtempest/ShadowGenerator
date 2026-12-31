@@ -8,6 +8,7 @@ import {
   detectQualityPreset,
   diffusionExceedsLimit,
   estimateClipTokens,
+  estimateGenerationCost,
   findPresetForDimensions,
   parseSeedValue,
   planForForm,
@@ -18,6 +19,7 @@ import {
   type ComposerForm,
 } from './form';
 import {
+  getFormWarnings,
   validateDimensions,
   validateForm,
   hasErrors,
@@ -260,8 +262,9 @@ describe('resolução e plano de renderização', () => {
       hiresScale: 1.5,
       upscaleFactor: 2,
     });
-    expect(plan.outputHeight).toBe(2048);
-    // O upscale 2x de 768x1152 é reduzido proporcionalmente para caber em 2048 px.
+    expect(plan.outputHeight).toBe(1536);
+    expect(plan.outputWidth).toBe(1024);
+    // O upscale 2x de 768x1152 é reduzido proporcionalmente para caber no perfil 6 GB (1536 px).
     expect(Math.max(plan.outputWidth, plan.outputHeight)).toBeLessThanOrEqual(
       LIMITS.maxOutputDimension,
     );
@@ -290,21 +293,31 @@ describe('resolução e plano de renderização', () => {
   });
 
   it('detecta e aplica presets de qualidade', () => {
-    expect(qualityPresetPatch('fast', true)).toEqual({ hiresFix: false, upscaleFactor: 0 });
+    expect(qualityPresetPatch('fast', true)).toEqual({
+      steps: LIMITS.defaultSteps,
+      hiresFix: false,
+      upscaleFactor: 0,
+    });
     expect(qualityPresetPatch('standard', true)).toMatchObject({
+      steps: LIMITS.defaultSteps,
       hiresFix: true,
       hiresScale: LIMITS.defaultHiresScale,
+      hiresSteps: LIMITS.defaultHiresSteps,
       upscaleFactor: 0,
     });
     expect(qualityPresetPatch('max', true)).toMatchObject({
+      steps: LIMITS.defaultSteps,
       hiresFix: true,
-      hiresScale: 2,
+      hiresScale: LIMITS.defaultHiresScale,
+      hiresSteps: LIMITS.defaultHiresSteps,
       upscaleFactor: 2,
+      count: 1,
     });
     expect(qualityPresetPatch('max', false)).toMatchObject({
       hiresFix: true,
-      hiresScale: 2,
+      hiresScale: LIMITS.defaultHiresScale,
       upscaleFactor: 0,
+      count: 1,
     });
     expect(detectQualityPreset(formWith({ hiresFix: false, upscaleFactor: 0 }))).toBe('fast');
     expect(detectQualityPreset(formWith({ hiresFix: true, upscaleFactor: 0 }))).toBe('standard');
@@ -312,6 +325,27 @@ describe('resolução e plano de renderização', () => {
     expect(
       detectQualityPreset(formWith({ hiresFix: true, hiresScale: 1.7, upscaleFactor: 0 })),
     ).toBe('custom');
+  });
+
+  it('estima tempo e memória e sinaliza risco para 6 GB / 8 GB', () => {
+    const fast = estimateGenerationCost(
+      formWith({ resolutionId: 'square-512', steps: 20, hiresFix: false, upscaleFactor: 0 }),
+    );
+    expect(fast.risk).toBe('fast');
+    expect(fast.estimatedSeconds).toBeLessThanOrEqual(40);
+
+    const heavy = estimateGenerationCost(
+      formWith({
+        resolutionId: 'portrait-512',
+        steps: 25,
+        hiresFix: true,
+        hiresScale: 1.5,
+        hiresSteps: 15,
+        upscaleFactor: 2,
+      }),
+    );
+    expect(heavy.risk).toBe('heavy');
+    expect(heavy.estimatedSeconds).toBeGreaterThan(120);
   });
 });
 
@@ -573,11 +607,36 @@ describe('validateForm', () => {
     const tooBig = validateForm(
       formWith({ resolutionId: 'square-1024', hiresFix: true, hiresScale: 2 }),
     );
-    expect(tooBig.size).toMatch(/Hires fix/);
+    expect(tooBig.size).toMatch(/Hires/);
+    expect(
+      validateForm(formWith({ resolutionId: 'portrait-512', hiresFix: true, hiresScale: 2 })).size,
+    ).toMatch(/1,5/);
+    expect(
+      validateForm(
+        formWith({ resolutionId: 'square-512', hiresFix: true, hiresScale: 2, upscaleFactor: 2 }),
+      ).hires,
+    ).toMatch(/Não combine Hires/);
+    expect(validateForm(formWith({ hiresFix: true, count: 3 })).count).toBeDefined();
+    expect(validateForm(formWith({ hiresFix: false, upscaleFactor: 2, count: 2 })).count).toBeDefined();
     expect(validateForm(formWith({ hiresScale: 3 })).hires).toBeDefined();
     expect(validateForm(formWith({ hiresDenoise: 0.1 })).hires).toBeDefined();
-    expect(validateForm(formWith({ hiresSteps: LIMITS.maxSteps + 1 })).hires).toBeDefined();
+    expect(validateForm(formWith({ hiresSteps: LIMITS.maxHiresSteps + 1 })).hires).toBeDefined();
     expect(validateForm(formWith({ upscaleFactor: 3 })).hires).toBeDefined();
+  });
+
+  it('emite avisos não bloqueantes para CFG alto, muitos passos e fundo transparente', () => {
+    const warnings = getFormWarnings(
+      formWith({
+        prompt: 'anime girl, completely transparent background',
+        cfg: 10.5,
+        steps: 34,
+        hiresFix: true,
+        hiresSteps: 14,
+      }),
+    );
+    expect(warnings.some((item) => item.includes('CFG'))).toBe(true);
+    expect(warnings.some((item) => item.includes('45'))).toBe(true);
+    expect(warnings.some((item) => item.includes('transparência'))).toBe(true);
   });
 
   it('valida LoRAs duplicados, vazios e força fora do intervalo', () => {

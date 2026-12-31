@@ -1,6 +1,6 @@
-import type { GenerationStatus } from '../types';
+import type { GenerationStatus, ProfileLimits } from '../types';
 
-/** Limites espelhados de `backend/app/constants.py`. */
+/** Limites espelhados de `backend/app/constants.py` (perfil 6 GB VRAM / 8 GB RAM). */
 export const LIMITS = {
   maxPromptLength: 2000,
   maxNegativePromptLength: 2000,
@@ -9,17 +9,21 @@ export const LIMITS = {
   dimensionStep: 8,
   maxPixels: 1024 * 1024,
   maxDiffusionDimension: 1536,
-  maxDiffusionPixels: 1_800_000,
-  maxOutputDimension: 2048,
-  maxOutputPixels: 2048 * 2048,
+  maxDiffusionPixels: 1_400_000,
+  maxOutputDimension: 1536,
+  maxOutputPixels: 1536 * 1536,
   maxImagesPerJob: 4,
+  maxCountHires: 2,
+  maxCountUpscale: 1,
   minSeed: 0,
   maxSeed: 4294967295,
   minSteps: 1,
-  maxSteps: 60,
-  defaultSteps: 25,
+  maxSteps: 35,
+  maxStepsAbsolute: 60,
+  defaultSteps: 20,
   minCfg: 1,
-  maxCfg: 20,
+  maxCfg: 12,
+  warnCfg: 9,
   defaultCfg: 7,
   defaultWidth: 512,
   defaultHeight: 512,
@@ -31,17 +35,40 @@ export const LIMITS = {
   defaultClipSkip: 1,
   minHiresScale: 1.2,
   maxHiresScale: 2,
+  maxHiresScaleLargeBase: 1.5,
   defaultHiresScale: 1.5,
   minHiresDenoise: 0.2,
   maxHiresDenoise: 0.8,
   defaultHiresDenoise: 0.45,
-  defaultHiresSteps: 15,
+  defaultHiresSteps: 12,
+  maxHiresSteps: 15,
+  maxTotalSteps: 50,
+  warnTotalSteps: 45,
   upscaleFactors: [0, 2, 4] as const,
   maxLoras: 3,
   maxLoraStrength: 1.5,
   defaultLoraStrength: 0.8,
   clipTokenHint: 75,
+  heavyEstimateConfirmSeconds: 150,
 } as const;
+
+export const DEFAULT_PROFILE_LIMITS: ProfileLimits = {
+  profile: 'low',
+  max_steps: LIMITS.maxSteps,
+  max_hires_steps: LIMITS.maxHiresSteps,
+  max_total_steps: LIMITS.maxTotalSteps,
+  max_cfg: LIMITS.maxCfg,
+  warn_cfg: LIMITS.warnCfg,
+  warn_total_steps: LIMITS.warnTotalSteps,
+  max_diffusion_dimension: LIMITS.maxDiffusionDimension,
+  max_diffusion_pixels: LIMITS.maxDiffusionPixels,
+  max_output_dimension: LIMITS.maxOutputDimension,
+  max_output_pixels: LIMITS.maxOutputPixels,
+  max_hires_scale_large_base: LIMITS.maxHiresScaleLargeBase,
+  allow_hires_above_1_5_with_upscale: false,
+  max_count_hires: LIMITS.maxCountHires,
+  max_count_upscale: LIMITS.maxCountUpscale,
+};
 
 export const RANDOM_SEED = -1;
 export const DEFAULT_VAE_AUTO = 'auto';
@@ -56,13 +83,13 @@ export interface ResolutionPreset {
 }
 
 export const RESOLUTION_PRESETS: readonly ResolutionPreset[] = [
-  { id: 'square-512', label: 'Quadrado', width: 512, height: 512, hint: 'Nativo SD 1.5' },
+  { id: 'square-512', label: 'Quadrado', width: 512, height: 512, hint: 'Mais rápido (~45 s com Hires)' },
   { id: 'portrait-512', label: 'Retrato', width: 512, height: 768, hint: '3:4 nativo' },
   { id: 'landscape-512', label: 'Paisagem', width: 768, height: 512, hint: '4:3 nativo' },
   { id: 'square-768', label: 'Quadrado HD', width: 768, height: 768, hint: 'Mais detalhe' },
-  { id: 'portrait-768', label: 'Retrato HD', width: 768, height: 1024, hint: '3:4' },
-  { id: 'landscape-768', label: 'Paisagem HD', width: 1024, height: 768, hint: '4:3' },
-  { id: 'square-1024', label: 'Quadrado máx.', width: 1024, height: 1024, hint: 'Máximo' },
+  { id: 'portrait-768', label: 'Retrato HD', width: 768, height: 1024, hint: '3:4 (use Rápida)' },
+  { id: 'landscape-768', label: 'Paisagem HD', width: 1024, height: 768, hint: '4:3 (use Rápida)' },
+  { id: 'square-1024', label: 'Quadrado máx.', width: 1024, height: 1024, hint: 'Sem Hires' },
 ];
 
 export const CUSTOM_RESOLUTION_ID = 'custom';
@@ -113,7 +140,7 @@ export interface SelectOption {
 }
 
 export const SAMPLER_OPTIONS: readonly SelectOption[] = [
-  { value: 'dpmpp_2m', label: 'DPM++ 2M', hint: 'Equilibrado (padrão)' },
+  { value: 'dpmpp_2m', label: 'DPM++ 2M', hint: 'Equilibrado e rápido (padrão)' },
   { value: 'dpmpp_2m_sde', label: 'DPM++ 2M SDE', hint: 'Mais detalhe, um pouco mais lento' },
   { value: 'dpmpp_3m_sde', label: 'DPM++ 3M SDE', hint: 'Muito detalhe' },
   { value: 'euler', label: 'Euler', hint: 'Simples e rápido' },
@@ -155,9 +182,9 @@ export interface QualityPreset {
 }
 
 export const QUALITY_PRESETS: readonly QualityPreset[] = [
-  { id: 'fast', label: 'Rápida', description: 'Sem segunda passada; mais rápida.' },
-  { id: 'standard', label: 'Padrão', description: 'Hires fix 1,5× para mais detalhe.' },
-  { id: 'max', label: 'Máxima', description: 'Hires fix 2× + upscale 2× com modelo.' },
+  { id: 'fast', label: 'Rápida', description: '20 passos, sem Hires (~15–25 s).' },
+  { id: 'standard', label: 'Padrão', description: '20 + 12 passos, Hires 1,5× (~45–60 s).' },
+  { id: 'max', label: 'Máxima', description: 'Hires 1,5× + upscale 2× (~2–3 min; uso eventual).' },
 ];
 
 export const STATUS_LABELS: Record<GenerationStatus, string> = {
@@ -166,6 +193,28 @@ export const STATUS_LABELS: Record<GenerationStatus, string> = {
   completed: 'Concluída',
   failed: 'Falhou',
   cancelled: 'Cancelada',
+};
+
+export const STAGE_LABELS: Record<string, string> = {
+  queued: 'Na fila',
+  preparing: 'Preparando modelo',
+  base: 'Difusão base',
+  hires: 'Refino Hires fix',
+  vae: 'Decodificando VAE',
+  upscale: 'Aplicando upscale',
+  saving: 'Salvando imagem',
+  completed: 'Concluída',
+  failed: 'Falhou',
+  cancelled: 'Cancelada',
+};
+
+export const STAGE_HINTS: Record<string, string> = {
+  preparing: 'Carregando modelo na GPU e preparando o workflow.',
+  base: 'Primeira passada de difusão na resolução base.',
+  hires: 'Segunda passada latente (Hires fix) refinando detalhes.',
+  vae: 'Decodificando a imagem com VAE — pode levar alguns segundos.',
+  upscale: 'Aplicando upscale com Real-ESRGAN — pode levar 1 a 2 minutos.',
+  saving: 'Gravando PNG com metadados e gerando miniatura… quase pronto!',
 };
 
 export const FAMILY_LABELS: Record<string, string> = {

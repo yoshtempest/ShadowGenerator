@@ -3,6 +3,7 @@ import {
   formatBytes,
   formatCfgValue,
   formatDateTime,
+  formatDuration,
   samplerLabel,
   shortModelName,
   styleLabel,
@@ -25,6 +26,15 @@ function formatDenoise(value: number): string {
     maximumFractionDigits: 2,
   });
 }
+
+const STAGE_SHORT_NAMES: Record<string, string> = {
+  preparing: 'prep',
+  base: 'base',
+  hires: 'hires',
+  vae: 'VAE',
+  upscale: 'upscale',
+  saving: 'salvar',
+};
 
 /** Metadados completos exibidos no Viewer e no Lightbox. */
 export function imageMetaItems(image: ImageOut): MetaItem[] {
@@ -50,7 +60,11 @@ export function imageMetaItems(image: ImageOut): MetaItem[] {
     { label: 'CFG', value: formatCfgValue(image.cfg) },
     { label: 'Amostrador', value: samplerLabel(image.sampler, image.scheduler) },
     { label: 'Estilo', value: styleLabel(image.style) },
-    { label: 'VAE', value: vaeLabel(image.vae), title: image.vae },
+    {
+      label: 'VAE',
+      value: image.metrics?.tiled_vae ? `${vaeLabel(image.vae)} (tiled)` : vaeLabel(image.vae),
+      title: image.vae,
+    },
     { label: 'Clip skip', value: String(image.clip_skip ?? 1) },
     {
       label: 'Hires fix',
@@ -75,6 +89,18 @@ export function imageMetaItems(image: ImageOut): MetaItem[] {
             `${shortModelName(lora.name)} (${formatScale(lora.strength_model)} / ${formatScale(lora.strength_clip)})`,
         )
         .join(', '),
+    });
+  }
+  if (image.metrics?.total_duration_s != null && Number.isFinite(image.metrics.total_duration_s)) {
+    const stages = image.metrics.stage_durations_s ?? {};
+    const breakdown = Object.entries(stages)
+      .filter(([, secs]) => typeof secs === 'number' && secs >= 0.5)
+      .map(([key, secs]) => `${STAGE_SHORT_NAMES[key] ?? key} ${formatDuration(secs)}`)
+      .join(' · ');
+    items.push({
+      label: 'Tempo total',
+      value: formatDuration(image.metrics.total_duration_s),
+      title: breakdown || undefined,
     });
   }
   items.push(
