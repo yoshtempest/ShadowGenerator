@@ -200,6 +200,13 @@ class GenerationRequest(BaseModel):
         default=False,
         description="Aplica Unsharp Mask muito sutil pós-geração para compensar reamostragem.",
     )
+    web_search: bool = Field(
+        default=False,
+        description=(
+            "Quando true, pesquisa o assunto na web via Tempest-AI antes da geração "
+            "para enriquecer o prompt com detalhes visuais reais."
+        ),
+    )
     source_image_id: str | None = Field(
         default=None,
         description="ID de imagem existente usada como base quando mode='img2img'.",
@@ -482,6 +489,50 @@ def _validate_dimension(value: int, label: str) -> int:
     return value
 
 
+class ResearchSourceOut(BaseModel):
+    title: str
+    url: str
+    snippet: str = ""
+
+
+class PromptResearchRequest(BaseModel):
+    """Pedido de pesquisa visual na web via Tempest-AI."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(description="Descrição/assunto a pesquisar na web.")
+    style: str = Field(default="none", description="Estilo desejado (ajuda a direcionar o prompt).")
+    language: str | None = Field(
+        default=None, description="Idioma opcional para o SearXNG (ex.: en, pt-BR)."
+    )
+
+    @field_validator("prompt")
+    @classmethod
+    def _validate_research_prompt(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Informe um assunto ou prompt para pesquisar.")
+        if len(value) > MAX_PROMPT_LENGTH:
+            raise ValueError(f"O prompt deve ter no máximo {MAX_PROMPT_LENGTH} caracteres.")
+        return value
+
+
+class PromptResearchOut(BaseModel):
+    original_prompt: str
+    enriched_prompt: str
+    summary: str
+    query: str
+    sources: list[ResearchSourceOut] = Field(default_factory=list)
+    used_llm: bool = False
+    used_extract: bool = False
+    cached: bool = False
+
+
+class TempestStatusOut(BaseModel):
+    configured: bool
+    url: str
+
+
 class UpscaleImageRequest(BaseModel):
     """Solicitação de aprimoramento HD (upscale 2x/4x sob demanda) de uma imagem existente."""
 
@@ -565,6 +616,9 @@ def _generation_params(generation: Generation) -> dict[str, Any]:
     source_image_id = params.get("source_image_id")
     if not isinstance(source_image_id, str) or not source_image_id:
         source_image_id = None
+    web_research = params.get("web_research")
+    if not isinstance(web_research, dict):
+        web_research = None
     return {
         "style": str(params.get("style", "none")),
         "original_prompt": str(params.get("original_prompt", generation.prompt)),
@@ -578,6 +632,8 @@ def _generation_params(generation: Generation) -> dict[str, Any]:
         "hires_mode": str(params.get("hires_mode", "latent")),
         "detail_enhance": str(params.get("detail_enhance", DEFAULT_DETAIL_ENHANCE)),
         "sharpen": bool(params.get("sharpen", False)),
+        "web_search": bool(params.get("web_search", False)),
+        "web_research": web_research,
         "denoise": float(params.get("denoise", 1.0)),
         "source_image_id": source_image_id,
         "source_image_url": f"/api/images/{source_image_id}/file" if source_image_id else None,
@@ -623,6 +679,8 @@ class ImageOut(BaseModel):
     hires_mode: str = "latent"
     detail_enhance: str = "off"
     sharpen: bool = False
+    web_search: bool = False
+    web_research: dict[str, Any] | None = None
     denoise: float = 1.0
     source_image_id: str | None = None
     source_image_url: str | None = None
@@ -669,6 +727,8 @@ class ImageOut(BaseModel):
             hires_mode=meta["hires_mode"],
             detail_enhance=meta["detail_enhance"],
             sharpen=meta["sharpen"],
+            web_search=meta["web_search"],
+            web_research=meta["web_research"],
             denoise=meta["denoise"],
             source_image_id=meta["source_image_id"],
             source_image_url=meta["source_image_url"],
@@ -717,6 +777,8 @@ class GenerationOut(BaseModel):
     hires_mode: str = "latent"
     detail_enhance: str = "off"
     sharpen: bool = False
+    web_search: bool = False
+    web_research: dict[str, Any] | None = None
     denoise: float = 1.0
     source_image_id: str | None = None
     source_image_url: str | None = None
@@ -773,6 +835,8 @@ class GenerationOut(BaseModel):
             hires_mode=meta["hires_mode"],
             detail_enhance=meta["detail_enhance"],
             sharpen=meta["sharpen"],
+            web_search=meta["web_search"],
+            web_research=meta["web_research"],
             denoise=meta["denoise"],
             source_image_id=meta["source_image_id"],
             source_image_url=meta["source_image_url"],
@@ -924,6 +988,7 @@ class HealthResponse(BaseModel):
     engine: EngineStatusOut
     queue: QueueStatsOut
     system: SystemResourcesOut | None = None
+    tempest: TempestStatusOut | None = None
 
 
 class ErrorResponse(BaseModel):

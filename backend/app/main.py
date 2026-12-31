@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -26,6 +27,7 @@ from app.exceptions import (
     UnknownModelError,
     UnsupportedModelError,
 )
+from app.services.tempest_search import TempestNotConfiguredError, TempestSearchError
 from app.state import AppState
 
 logger = logging.getLogger(__name__)
@@ -36,8 +38,12 @@ def _status_for(exc: ShadowError) -> int:
         return 404
     if isinstance(exc, ConflictError):
         return 409
-    if isinstance(exc, (ModelNotInstalledError, EngineUnavailableError)):
+    if isinstance(
+        exc, (ModelNotInstalledError, EngineUnavailableError, TempestNotConfiguredError)
+    ):
         return 503
+    if isinstance(exc, TempestSearchError):
+        return 502
     if isinstance(
         exc,
         (
@@ -52,9 +58,13 @@ def _status_for(exc: ShadowError) -> int:
     return 400
 
 
-def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    engine: Engine | None = None,
+    tempest: Any | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
-    container = AppState(settings, engine=engine)
+    container = AppState(settings, engine=engine, tempest=tempest)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]

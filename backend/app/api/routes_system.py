@@ -9,8 +9,12 @@ from app.schemas import (
     HealthResponse,
     ModelListOut,
     ProfileLimitsOut,
+    PromptResearchOut,
+    PromptResearchRequest,
+    ResearchSourceOut,
     StylePresetOut,
     SystemResourcesOut,
+    TempestStatusOut,
 )
 from app.state import AppState
 from app.styles import STYLE_PRESETS
@@ -49,6 +53,35 @@ async def health_check(state: AppState = Depends(get_state)) -> HealthResponse:
             swap_used_mb=mem.swap_used_mb,
             limits=ProfileLimitsOut.from_limits(limits),
         ),
+        tempest=TempestStatusOut(
+            configured=state.tempest.configured,
+            url=state.tempest.base_url,
+        ),
+    )
+
+
+@router.post("/prompts/research", response_model=PromptResearchOut)
+async def research_prompt(
+    payload: PromptResearchRequest, state: AppState = Depends(get_state)
+) -> PromptResearchOut:
+    """Pesquisa um assunto na web via Tempest-AI para enriquecer o prompt visual."""
+    result = await state.tempest.research_prompt(
+        payload.prompt,
+        style=payload.style,
+        language=payload.language,
+    )
+    return PromptResearchOut(
+        original_prompt=result.original_prompt,
+        enriched_prompt=result.enriched_prompt,
+        summary=result.summary,
+        query=result.query,
+        sources=[
+            ResearchSourceOut(title=s.title, url=s.url, snippet=s.snippet)
+            for s in result.sources
+        ],
+        used_llm=result.used_llm,
+        used_extract=result.used_extract,
+        cached=result.cached,
     )
 
 

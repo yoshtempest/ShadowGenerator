@@ -53,6 +53,7 @@ from app.schemas import (
 from app.services.events import EventBus
 from app.services.models import ModelCatalog
 from app.services.storage import ImageStorage
+from app.services.tempest_search import TempestSearchService
 from app.styles import compose_negative_prompt, compose_prompt
 from app.system_info import read_host_memory
 
@@ -72,8 +73,10 @@ def compute_stage_progress(
     has_upscale = upscale_factor > 0
     if stage == GenerationStage.QUEUED.value:
         return 0.0
-    if stage == GenerationStage.PREPARING.value:
+    if stage == GenerationStage.RESEARCHING.value:
         return 1.0
+    if stage == GenerationStage.PREPARING.value:
+        return 2.0
     if stage == GenerationStage.SAVING.value:
         return 99.0
     if stage == GenerationStage.COMPLETED.value:
@@ -121,6 +124,7 @@ class GenerationQueue:
         storage: ImageStorage,
         events: EventBus,
         catalog: ModelCatalog,
+        tempest: TempestSearchService | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -128,6 +132,7 @@ class GenerationQueue:
         self.storage = storage
         self.events = events
         self.catalog = catalog
+        self.tempest = tempest
 
         self._pending: deque[str] = deque()
         self._wake = asyncio.Event()
@@ -391,6 +396,7 @@ class GenerationQueue:
             "hires_upscaler": hires_upscaler,
             "detail_enhance": request.detail_enhance,
             "sharpen": request.sharpen,
+            "web_search": request.web_search,
             "source_image_id": request.source_image_id,
             "denoise": request.denoise if request.mode == "img2img" else 1.0,
             "upscale_factor": request.upscale_factor,
@@ -796,6 +802,9 @@ class GenerationQueue:
                     hires_upscaler = str(hires_upscaler_raw) if hires_upscaler_raw else None
                     detail_enhance = str(params.get("detail_enhance", "off"))
                     sharpen = bool(params.get("sharpen", False))
+                    web_search = bool(params.get("web_search", False))
+                    style = str(params.get("style", "none"))
+                    original_prompt = str(params.get("original_prompt", generation.prompt))
                     refine = bool(params.get("refine", False))
                     denoise = float(params.get("denoise", 1.0))
                     source_image_id = params.get("source_image_id")
@@ -830,6 +839,11 @@ class GenerationQueue:
                     per_image_steps = generation.steps + (hires_steps if hires_fix else 0)
                     total_steps = per_image_steps * generation.count
 
+                    initial_stage = (
+                        GenerationStage.RESEARCHING.value
+                        if web_search and self.tempest is not None and self.tempest.configured
+                        else GenerationStage.PREPARING.value
+                    )
                     generation.status = GenerationStatus.RUNNING
                     generation.started_at = utcnow()
                     generation.progress = 1.0
@@ -837,9 +851,49 @@ class GenerationQueue:
                     generation.current_image = 0
                     generation.total_steps = total_steps
                     generation.error = None
-                    _with_params(generation, stage=GenerationStage.PREPARING.value)
+                    _with_params(generation, stage=initial_stage)
                     await session.commit()
                     await self._publish_generation(session, generation)
+
+                    if web_search and self.tempest is not None and self.tempest.configured:
+                        record_stage_time(GenerationStage.RESEARCHING.value)
+                        research_payload = {
+                            "id": generation.id,
+                            "status": generation.status.value,
+                            "stage": GenerationStage.RESEARCHING.value,
+                            "stage_label": stage_label(GenerationStage.RESEARCHING.value),
+                            "progress": 1.0,
+                            "current_step": 0,
+                            "current_image": 0,
+                            "total_steps": total_steps,
+                        }
+                        self.events.publish("generation.stage", research_payload)
+                        try:
+                            research = await self.tempest.research_prompt(
+                                original_prompt, style=style
+                            )
+                            generation.prompt = compose_prompt(research.enriched_prompt, style)
+                            _with_params(
+                                generation,
+                                stage=GenerationStage.PREPARING.value,
+                                web_research=research.to_dict(),
+                            )
+                            await session.commit()
+                            await self._publish_generation(session, generation)
+                        except Exception as research_exc:
+                            logger.warning(
+                                "Busca Tempest-AI falhou para job %s (%s); "
+                                "seguindo com prompt original.",
+                                generation.id,
+                                research_exc,
+                            )
+                            _with_params(
+                                generation,
+                                stage=GenerationStage.PREPARING.value,
+                                web_research={"error": str(research_exc)},
+                            )
+                            await session.commit()
+                        record_stage_time(GenerationStage.PREPARING.value)
 
                     model = self.catalog.find(generation.model)
                     if model is None:
@@ -1060,6 +1114,10 @@ class GenerationQueue:
                             "hires_mode": result.meta.get("hires_mode", hires_mode),
                             "detail_enhance": detail_enhance,
                             "sharpen": sharpen,
+                            "web_search": web_search,
+                            "web_research": generation.params.get("web_research")
+                            if isinstance(generation.params, dict)
+                            else None,
                             "source_image_id": source_image_id,
                             "upscale_factor": upscale_factor,
                             "upscaler": upscaler,

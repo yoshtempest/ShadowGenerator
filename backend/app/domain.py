@@ -18,6 +18,7 @@ ACTIVE_STATUSES = frozenset({GenerationStatus.QUEUED, GenerationStatus.RUNNING})
 
 class GenerationStage(StrEnum):
     QUEUED = "queued"
+    RESEARCHING = "researching"
     PREPARING = "preparing"
     BASE = "base"
     HIRES = "hires"
@@ -31,6 +32,7 @@ class GenerationStage(StrEnum):
 
 STAGE_LABELS: dict[str, str] = {
     GenerationStage.QUEUED.value: "Na fila",
+    GenerationStage.RESEARCHING.value: "Pesquisando na web (Tempest-AI)",
     GenerationStage.PREPARING.value: "Preparando modelo",
     GenerationStage.BASE.value: "Difusão base",
     GenerationStage.HIRES.value: "Refino Hires fix",

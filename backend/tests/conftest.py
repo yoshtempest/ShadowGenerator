@@ -170,10 +170,11 @@ def settings(tmp_path: Path, models_dir: Path) -> Settings:
 async def app_client(
     settings: Settings,
     engine: FakeEngine | None = None,
+    tempest: Any = None,
     **engine_kwargs: Any,
 ):
     fake_engine = engine or FakeEngine(**engine_kwargs)
-    app = create_app(settings, engine=fake_engine)
+    app = create_app(settings, engine=fake_engine, tempest=tempest)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:

@@ -52,6 +52,15 @@ class Settings(BaseSettings):
     engine_busy_grace_seconds: float = 25.0
     free_memory_after_heavy_job: bool = True
 
+    # ---------------------------------------------------------------- Tempest-AI (busca web)
+    tempest_url: str = "https://ai.buscar.app.br"
+    tempest_api_key: str | None = None
+    tempest_timeout_seconds: float = 20.0
+    tempest_search_language: str = "en"
+    tempest_use_llm: bool = True
+    tempest_use_extract: bool = True
+    tempest_llm_model: str = "default"
+
     thumbnail_size: int = 640
     thumbnail_quality: int = 88
 
