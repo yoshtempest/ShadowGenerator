@@ -93,31 +93,33 @@ O Vite faz proxy de `/api` e `/ws` para o backend. Acesse **http://127.0.0.1:517
 
 1. Descreva a cena **em inglês** (o CLIP do SD 1.5 entende melhor) ou clique em um dos exemplos ou use o **construtor de prompt** (que monta uma estrutura em inglês a partir de campos e opções prontas).
 2. Escolha o **modelo** (DreamShaper 8 é o recomendado para uso geral), um **estilo**, a **resolução base** e o preset de **qualidade**:
-   - **Rápida:** sem segunda passada;
-   - **Padrão:** Hires fix 1,5×;
-   - **Máxima:** Hires fix 2× + upscale 2× com modelo.
+   - **Rápida:** 20 passos, sem segunda passada (~15–25 s em 512×512);
+   - **Padrão:** 20 + 12 passos, Hires fix 1,5× (~40–60 s em 512×512);
+   - **Máxima:** Hires fix 1,5× + upscale 2× (~2–3 min; uso eventual em 6 GB).
 3. Opcionalmente abra **Configurações avançadas** para prompt negativo, passos, CFG, amostrador, agendador, Clip Skip, VAE, Hires fix detalhado, upscale e LoRAs.
 4. Use a quantidade **1–4** para gerar variações com seeds consecutivas a partir da seed base.
 5. Clique em **Gerar imagem**. O progresso aparece na área de resultado e pode ser cancelado a qualquer momento.
 6. Ao concluir, a imagem aparece em **Sua criação** com metadados completos. Use **Baixar** (PNG com metadados embutidos), **Reutilizar**, **Ver em tela cheia** ou **Excluir**.
 7. As imagens ficam na aba **Galeria** e as gerações (inclusive canceladas ou com falha) na aba **Histórico**.
 
-### Limites e padrões (espelhados no frontend e no backend)
+### Limites e padrões (perfil conservador 6 GB VRAM / 8 GB RAM — detectado automaticamente)
 
-| Parâmetro | Limite / padrão |
+Em máquinas com `< 12 GB` de RAM ou `≤ 6 GB` de VRAM (ou com `SHADOW_LOW_MEMORY=1`), o backend e o frontend ativam automaticamente o **perfil `low`** (saída de alta qualidade em ≤ 1 min sem congelar o desktop), com `VAEDecodeTiled`, estimativa de tempo/memória antes de gerar e watchdog contra travamentos:
+
+| Parâmetro | Limite / padrão (perfil `low`) |
 | --- | --- |
-| Prompt / prompt negativo | 1–2.000 / 0–2.000 caracteres |
+| Prompt / prompt negativo | 1–2.000 / 0–2.000 caracteres (termos e sufixos de estilo duplicados são limpos) |
 | Dimensões base | 256–1.536 px, múltiplas de 8, máximo de 1.048.576 pixels (ex.: 1024×1024) |
-| Difusão após Hires fix | lado máximo 1.536 px e máximo de 1.800.000 pixels |
-| Saída final após upscale | lado máximo 2.048 px e máximo de 4.194.304 pixels |
-| Imagens por geração | 1–4 (padrão 1), seeds consecutivas a partir da seed base |
+| Difusão após Hires fix | lado máximo 1.536 px e máximo de **1,4 MP** (Hires > 1,5× apenas em bases ≤ 512×512) |
+| Saída final após upscale | lado máximo **1.536 px** e **~2,36 MP** (ex.: 1536×1536 ou 1024×1536); não combina Hires > 1,5× com upscale |
+| Imagens por geração | 1–4 sem Hires; máx. **2** com Hires; máx. **1** com upscale |
 | Seed | `-1` (aleatória) ou 0–4.294.967.295 |
-| Passos / passos do Hires | 1–60 (padrão 25) / 1–60 (padrão 15) |
-| CFG | 1–20 (padrão 7) |
+| Passos / passos do Hires | 1–35 (padrão **20**) / 1–15 (padrão **12**); orçamento combinado máx. **50** (aviso > 45) |
+| CFG | 1–12 (padrão **7**; aviso acima de 9) |
 | Hires fix | escala 1,2–2,0 (padrão 1,5), denoise 0,2–0,8 (padrão 0,45), desligado por padrão na API |
 | Upscale | fator `0`, `2` ou `4`; modelo de `models/upscale_models` |
+| VAE | `auto` (dedicado instalado ou embutido), `embedded` ou arquivo de `models/vae`; **`VAEDecodeTiled`** automático > 0,8 MP ou RAM livre < 2 GB |
 | Clip Skip | 1–4 (padrão 1) |
-| VAE | `auto` (dedicado instalado ou embutido), `embedded` ou arquivo de `models/vae` |
 | LoRAs | 0–3 por geração; forças de modelo e CLIP entre 0 e 1,5 (padrão 0,8); nomes únicos |
 | Amostradores | `dpmpp_2m` (padrão), `dpmpp_2m_sde`, `dpmpp_3m_sde`, `euler`, `euler_ancestral`, `heun` |
 | Agendadores | `karras` (padrão), `normal`, `exponential`, `sgm_uniform`, `simple` |
@@ -125,7 +127,7 @@ O Vite faz proxy de `/api` e `/ws` para o backend. Acesse **http://127.0.0.1:517
 | Modelos suportados | família `sd15` (outras famílias aparecem desabilitadas com explicação) |
 | Modos | `txt2img` |
 
-> No frontend, o Hires fix vem ligado por padrão (preset **Padrão**). Na API, ele é opcional (`hires_fix: false` por padrão), mantendo compatibilidade com integrações existentes.
+> Para hardware com ≥ 16 GB de RAM e > 6 GB de VRAM, defina `SHADOW_MEMORY_PROFILE=balanced` no `.env`. No frontend, o Hires fix vem ligado por padrão (preset **Padrão** em 512×512 → 768×768 em ~45 s). Na API, ele é opcional (`hires_fix: false` por padrão).
 
 ## Testes
 

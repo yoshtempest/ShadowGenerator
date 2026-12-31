@@ -58,8 +58,8 @@ backend/app/
     comfy_engine.py    implementação de Engine, timeout, cancelamento, erros
     workflows/
       registry.py      WorkflowRegistry: (modo, família) → WorkflowTemplate
-      sd15_txt2img.py  grafo SD 1.5: nós base 1–7 + extras 8–17 (VAE, CLIP skip,
-                       LoRAs, Hires fix, upscale); WORKFLOW_VERSION = sd15_txt2img@2
+      sd15_txt2img.py  grafo SD 1.5: nós base 1–7 + extras 8–17 (VAE, VAEDecodeTiled,
+                       CLIP skip, LoRAs, Hires fix, upscale); WORKFLOW_VERSION = sd15_txt2img@3
   services/
     events.py          EventBus em memória (fan-out por assinante)
     models.py          ModelCatalog: checkpoints, VAEs, upscalers, LoRAs, curadoria

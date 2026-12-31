@@ -27,8 +27,8 @@ Base local padrão: `http://127.0.0.1:8000`
 | `width`, `height` | 256–1.536, múltiplos de 8, `width * height <= 1.048.576` (padrões 512×512) |
 | `count` | 1–4 (padrão 1) |
 | `seed` | `-1` (aleatória) ou 0–4.294.967.295 (padrão `-1`); cada imagem usa `(seed_base + posição) % 2**32` |
-| `steps` | 1–60 (padrão 25) |
-| `cfg` | 1–20 (padrão 7), arredondado para 2 casas |
+| `steps` | 1–60 (padrão **20**; máx. **35** no perfil `low`) |
+| `cfg` | 1–12 (padrão **7**, aviso acima de 9), arredondado para 2 casas |
 | `mode` | Apenas `"txt2img"` na v1 |
 | `sampler` | `dpmpp_2m` (padrão), `dpmpp_2m_sde`, `dpmpp_3m_sde`, `euler`, `euler_ancestral`, `heun` |
 | `scheduler` | `karras` (padrão), `normal`, `exponential`, `sgm_uniform`, `simple` |
@@ -36,14 +36,14 @@ Base local padrão: `http://127.0.0.1:8000`
 | `style` | `none` (padrão), `realistic`, `fantasy`, `digital_art`, `cinematic`, `anime`, `editorial` |
 | `vae` | `auto` (padrão: VAE instalado preferido ou embutido), `embedded`, ou arquivo de `models/vae` |
 | `hires_fix` | booleano (padrão `false` na API) |
-| `hires_scale` | 1,2–2,0 (padrão 1,5) |
+| `hires_scale` | 1,2–2,0 (padrão 1,5; máx. 1,5 em bases ≥ 512×768 no perfil `low`) |
 | `hires_denoise` | 0,2–0,8 (padrão 0,45) |
-| `hires_steps` | 1–60 (padrão 15) |
-| `upscale_factor` | `0` (padrão), `2` ou `4` |
+| `hires_steps` | 1–60 (padrão **12**; máx. **15** no perfil `low`; orçamento `steps + hires_steps` ≤ 50 no `low` / 60 no `balanced`) |
+| `upscale_factor` | `0` (padrão), `2` ou `4` (no perfil `low`, não combina com Hires > 1,5× e limita `count` a 1) |
 | `upscaler` | Nome em `models/upscale_models`; se omitido, usa o recomendado instalado |
 | `loras` | Lista de 0–3 objetos `{"name", "strength_model", "strength_clip"}`; forças 0–1,5 (padrão 0,8); nomes únicos |
-| Resolução de difusão | Após Hires: lado máximo 1.536 px e máximo de 1.800.000 pixels |
-| Saída final | Após upscale: lado máximo 2.048 px e máximo de 4.194.304 pixels (redução proporcional em Lanczos) |
+| Resolução de difusão | Após Hires: lado máximo 1.536 px e máximo de 1,4 MP (`low`) ou 1,5 MP (`balanced`) |
+| Saída final | Após upscale: lado máximo 1.536 px / ~2,36 MP (`low`) ou 2.048 px / 4,19 MP (`balanced`) |
 | Famílias de modelo | Apenas `sd15` executável; outras aparecem no catálogo como não suportadas |
 
 O estilo escolhido é aplicado **no backend**: `prompt` e `negative_prompt` retornados em `GenerationOut`/`ImageOut` são o texto final enviado ao motor; o texto digitado pelo usuário fica em `original_prompt` e `original_negative_prompt`.
@@ -400,8 +400,9 @@ Tipos de evento:
 | `hello` | `{"version": "0.1.0"}` |
 | `heartbeat` | `{"ts": "<ISO UTC>"}` |
 | `generation.created` | `{"generation": GenerationOut}` |
-| `generation.progress` | `{"id", "status", "progress", "current_step", "current_image", "total_steps"}` |
-| `generation.updated` | `{"generation": GenerationOut}` (mudança de status, imagem adicionada, cancelamento, falha, conclusão) |
+| `generation.progress` | `{"id", "status", "stage", "stage_label", "progress", "current_step", "current_image", "total_steps"}` (`progress` limitado a 99% enquanto `running`) |
+| `generation.stage` | mesmo payload de `generation.progress`, emitido a cada transição de estágio (`preparing`, `base`, `hires`, `vae`, `upscale`, `saving`) |
+| `generation.updated` | `{"generation": GenerationOut}` (inclui `stage`, `stage_label` e `metrics`; `progress = 100` somente quando `completed`) |
 | `generation.deleted` | `{"id": "<generation_id>", "image_ids": ["..."]}` |
 | `image.created` | `{"image": ImageOut}` |
 | `image.deleted` | `{"id": "<image_id>", "generation_id": "<generation_id>"}` |

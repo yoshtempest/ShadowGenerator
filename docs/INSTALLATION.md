@@ -163,10 +163,20 @@ Todas as configurações usam o prefixo `SHADOW_` e podem vir de variáveis de a
 | `SHADOW_DEFAULT_MODEL` | automático | Nome do checkpoint padrão (precisa estar na pasta). Sem a variável, prefere finetunes curados recomendados (DreamShaper 8, Realistic Vision V6.0) e depois qualquer SD 1.5 instalado |
 | `SHADOW_DEFAULT_SAMPLER` | `dpmpp_2m` | Amostrador padrão da API (pode ser trocado por geração) |
 | `SHADOW_DEFAULT_SCHEDULER` | `karras` | Agendador padrão da API (pode ser trocado por geração) |
-| `SHADOW_GENERATION_TIMEOUT_SECONDS` | `600` | Tempo máximo por imagem antes de interromper |
-| `SHADOW_ENGINE_POLL_INTERVAL_SECONDS` | `0.4` | Intervalo de consulta a `/api/history` |
-| `SHADOW_ENGINE_MONITOR_INTERVAL_SECONDS` | `5` | Intervalo do monitor de saúde do motor |
-| `SHADOW_ENGINE_HEALTH_TIMEOUT_SECONDS` | `2` | Timeout das chamadas de saúde |
+| `SHADOW_MEMORY_PROFILE` | `auto` | `auto` (ativa `low` com RAM < 12 GB ou VRAM ≤ 6 GB), `low` ou `balanced` |
+| `SHADOW_LOW_MEMORY` | unset | Defina `1` para forçar o perfil conservador (`low`) |
+| `SHADOW_COMFYUI_RESERVE_VRAM` | `0.5` (no `low`) | VRAM (GB) reservada ao desktop no ComfyUI (`--reserve-vram`) |
+| `SHADOW_COMFYUI_DISABLE_PINNED_MEMORY` | `1` (no `low`) | Passa `--disable-pinned-memory` para evitar travar ~3 GB de RAM fora do swap |
+| `SHADOW_COMFYUI_FP16_UNET` | `0` | Opt-in: passa `--fp16-unet` ao ComfyUI (reduz UNet pela metade; teste visualmente) |
+| `SHADOW_GENERATION_TIMEOUT_SECONDS` | `360` | Tempo máximo por imagem antes de interromper |
+| `SHADOW_GENERATION_STALL_TIMEOUT_SECONDS` | `180` | Watchdog: interrompe se não houver progresso/mudança de estágio por X segundos |
+| `SHADOW_ENGINE_POLL_INTERVAL_SECONDS` | `0.5` | Intervalo de consulta a `/api/history` |
+| `SHADOW_ENGINE_MONITOR_INTERVAL_SECONDS` | `5` | Intervalo do monitor de saúde em idle |
+| `SHADOW_ENGINE_MONITOR_BUSY_INTERVAL_SECONDS` | `10` | Intervalo do monitor de saúde durante geração ativa |
+| `SHADOW_ENGINE_HEALTH_TIMEOUT_SECONDS` | `8` | Timeout das chamadas de saúde (evita falsos offline sob carga) |
+| `SHADOW_ENGINE_OFFLINE_THRESHOLD` | `3` | Falhas consecutivas necessárias para marcar o ComfyUI como offline |
+| `SHADOW_ENGINE_BUSY_GRACE_SECONDS` | `25` | Período de carência após iniciar geração antes de reportar offline |
+| `SHADOW_FREE_MEMORY_AFTER_HEAVY_JOB` | `true` | Chama `/api/free` (sem descarregar modelos) após jobs pesados no perfil `low` |
 | `SHADOW_THUMBNAIL_SIZE` | `512` | Lado máximo da miniatura WebP |
 | `SHADOW_THUMBNAIL_QUALITY` | `82` | Qualidade WebP da miniatura |
 | `SHADOW_CORS_ORIGINS` | `["http://127.0.0.1:5173","http://localhost:5173"]` | Lista JSON de origens permitidas para dev |
@@ -190,7 +200,43 @@ O `start.sh` aguarda o ComfyUI responder em `/api/system_stats` e o backend em `
 
 O backend escuta apenas em `127.0.0.1` por padrão e não tem autenticação. Não exponha a porta diretamente à internet ou a redes não confiáveis.
 
-## 6. Desempenho e limites para 6 GB de VRAM
+## 6. Desempenho, perfil 6 GB VRAM / 8 GB RAM e recomendações de host
+
+### Perfil conservador (`low`) e tempos esperados (≤ 1 minuto)
+
+Em hosts com `< 12 GB` de RAM ou `≤ 6 GB` de VRAM, `./scripts/start.sh` e o backend ativam automaticamente o perfil **`low`**:
+
+- **Rápida** (`512×512`, 20 passos, sem Hires): **~15–25 s** — ideal para iterar prompts e seeds.
+- **Padrão** (`512×512`, 20 + 12 passos, Hires 1,5× → `768×768`): **~40–55 s** — alta nitidez em menos de 1 minuto.
+- **Padrão Retrato** (`512×768`, 20 + 12 passos, Hires 1,5× → `768×1152`): **~65–90 s** (com `VAEDecodeTiled` automático).
+- **Máxima** (Hires 1,5× + upscale 2×, saída até `1536 px` / ~2,36 MP): **~2–3 min** — uso eventual.
+
+Proteções ativas no perfil `low`:
+- ComfyUI iniciado com `--reserve-vram 0.5` e `--disable-pinned-memory` (evita prender ~3 GB de RAM fora do swap e impede congelamento do desktop).
+- `VAEDecodeTiled` (tile 512, overlap 64) ativado automaticamente acima de 0,8 MP ou quando a RAM disponível cair abaixo de 2 GB.
+- Limites combinados: passos base ≤ 35 (padrão 20), passos Hires ≤ 15 (padrão 12), total ≤ 50, CFG ≤ 12 (padrão 7), difusão ≤ 1,4 MP, Hires > 1,5× apenas em bases ≤ 512×512, proibido Hires > 1,5× + upscale.
+- Watchdog de tempo máximo (`360 s`) e sem progresso (`180 s`), além de `POST /api/free` após jobs com Hires/upscale.
+
+### Recomendações de sistema operacional (host com 8 GB de RAM)
+
+Para evitar travamentos do desktop ao rodar ComfyUI + navegador em 8 GB de RAM:
+
+1. **Ative zram (4–8 GB)** ou aumente o arquivo de swap para 6–8 GB e ajuste `vm.swappiness=15`:
+   ```bash
+   sudo apt install -y zram-tools
+   # Em /etc/default/zramswap: ALGO=zstd, PERCENT=50 (ou SIZE=4096)
+   sudo systemctl restart zramswap
+   sudo sysctl -w vm.swappiness=15
+   ```
+2. **Proteja o desktop contra OOM com `earlyoom`** (encerra o processo pesado antes de congelar a interface):
+   ```bash
+   sudo apt install -y earlyoom
+   sudo systemctl enable --now earlyoom
+   ```
+3. **Feche abas/apps pesados** (jogos, vídeos 4K, múltiplas abas Electron) durante gerações com Hires/upscale.
+4. **Benchmark opcional:** com `./scripts/start.sh` ativo, execute `./scripts/benchmark.sh` (ou `--standard`) para acompanhar tempos por estágio e uso de RAM/swap.
+
+### Medições históricas de referência (GTX 1660 SUPER 6 GB)
 
 Medições reais numa **GTX 1660 SUPER (6 GB)**, Ubuntu 26.04.1, ComfyUI `v0.50.0` e PyTorch `2.10.0+cu130`, com VAE MSE `vae-ft-mse-840000-ema-pruned`, 25 passos base + 15 passos de Hires e `dpmpp_2m` + `karras`, salvo indicação contrária. Os tempos são os totais observados na API (incluem inicialização, troca de modelo/VAE quando ocorre e escrita do arquivo):
 
