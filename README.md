@@ -20,7 +20,7 @@ Depois de instalado, o uso é totalmente offline: não há fontes, CDNs, telemet
 - **Galeria, histórico, lightbox, fila com um worker, cancelamento, exclusão e recuperação após reinício**
 - **Catálogo dinâmico:** varredura de checkpoints, VAEs, upscalers e LoRAs; famílias não suportadas aparecem desabilitadas com explicação
 
-Ainda **não implementados**: img2img, inpainting/outpainting, ControlNet, IP-Adapter, tradução automática offline (Argos/LLM), FaceDetailer, remoção de fundo, perfis de identidade, tela de download dentro do app e SDXL/Flux. Veja [MELHORIAS.md](MELHORIAS.md) e [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Ainda **não implementados**: img2img, inpainting/outpainting, ControlNet, IP-Adapter, tradução automática offline (Argos/LLM), FaceDetailer, remoção de fundo, perfis de identidade, tela de download dentro do app e SDXL/Flux. Veja [MELHORIAS_QUALIDADE_VISUAL.md](MELHORIAS_QUALIDADE_VISUAL.md) e [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Arquitetura em resumo
 
@@ -168,7 +168,7 @@ engine/                  ComfyUI, venv e modelos (ignorado pelo git)
 - [docs/INSTALLATION.md](docs/INSTALLATION.md) — instalação detalhada, catálogo de modelos, variáveis de ambiente, desempenho e solução de problemas
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — arquitetura interna, fluxo de geração e guia de extensão
 - [docs/API.md](docs/API.md) — referência REST, WebSocket, limites e exemplos com `curl`
-- [MELHORIAS.md](MELHORIAS.md) — plano de melhorias de qualidade e status de implementação
+- [MELHORIAS_QUALIDADE_VISUAL.md](MELHORIAS_QUALIDADE_VISUAL.md) — plano de melhorias de qualidade visual (nitidez HD/1080p+ em ≤ 1 min)
 - [PLAN.md](PLAN.md) — requisitos originais do projeto
 
 ## Privacidade e licenças
