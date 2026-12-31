@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Encerra backend e ComfyUI iniciados por ./scripts/start.sh.
+# Encerra backend e ComfyUI (incluindo processos filhos) iniciados por ./scripts/start.sh.
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
@@ -18,16 +18,7 @@ stop_pid_file() {
     return 0
   fi
   log "Encerrando $label (PID $pid)..."
-  kill -TERM "$pid" 2>/dev/null || true
-  local waited=0
-  while kill -0 "$pid" 2>/dev/null && ((waited < 10)); do
-    sleep 1
-    waited=$((waited + 1))
-  done
-  if kill -0 "$pid" 2>/dev/null; then
-    warn "$label não encerrou em 10 s; enviando SIGKILL."
-    kill -KILL "$pid" 2>/dev/null || true
-  fi
+  stop_process_tree "$pid" "$label" 10
   rm -f "$pid_file"
 }
 

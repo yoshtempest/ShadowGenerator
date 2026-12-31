@@ -21,6 +21,10 @@ if [[ ${#checkpoints[@]} -eq 0 ]]; then
   warn "Nenhum checkpoint encontrado em $MODELS_PATH. Rode ./scripts/download_models.sh."
 fi
 
-log "Iniciando ComfyUI em http://$COMFYUI_HOST:$COMFYUI_PORT (sem --force-fp16)."
+MEMORY_PROFILE="$(resolve_memory_profile)"
+build_comfyui_args "$COMFYUI_HOST" "$COMFYUI_PORT" "$MEMORY_PROFILE"
+
+log "Iniciando ComfyUI em http://$COMFYUI_HOST:$COMFYUI_PORT (perfil $MEMORY_PROFILE; sem --force-fp16)."
+log "Argumentos: ${COMFYUI_ARGS[*]} $*"
 cd "$COMFYUI_DIR"
-exec "$ENGINE_PYTHON" main.py --listen "$COMFYUI_HOST" --port "$COMFYUI_PORT" "$@"
+exec "$ENGINE_PYTHON" main.py "${COMFYUI_ARGS[@]}" "$@"

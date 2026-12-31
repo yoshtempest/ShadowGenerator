@@ -39,10 +39,10 @@ require_command() {
 
 is_http_up() {
   local url="$1"
-  curl -fsS -m 2 "$url" >/dev/null 2>&1
+  curl -fsS -m 4 "$url" >/dev/null 2>&1
 }
 
-# Inicia um processo em segundo plano, desacoplado do terminal, e grava o PID.
+# Inicia um processo em segundo plano, em seu próprio grupo (setsid), e grava o PID.
 start_detached() {
   local pid_file="$1"
   local log_file="$2"
@@ -66,6 +66,46 @@ pid_is_running() {
   kill -0 "$pid" 2>/dev/null
 }
 
+# Encerra processo e filhos (grupo de processos quando iniciado com setsid).
+stop_process_tree() {
+  local pid="$1"
+  local label="${2:-processo}"
+  local timeout="${3:-10}"
+
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  if ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+
+  local pgid=""
+  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+
+  kill -TERM "$pid" 2>/dev/null || true
+  if [[ -n "$pgid" && "$pgid" == "$pid" ]]; then
+    kill -TERM -- "-$pgid" 2>/dev/null || true
+  fi
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -TERM -P "$pid" 2>/dev/null || true
+  fi
+
+  local waited=0
+  while kill -0 "$pid" 2>/dev/null && ((waited < timeout)); do
+    sleep 1
+    waited=$((waited + 1))
+  done
+
+  if kill -0 "$pid" 2>/dev/null; then
+    warn "$label (PID $pid) não encerrou em ${timeout}s; enviando SIGKILL."
+    kill -KILL "$pid" 2>/dev/null || true
+    if [[ -n "$pgid" && "$pgid" == "$pid" ]]; then
+      kill -KILL -- "-$pgid" 2>/dev/null || true
+    fi
+    if command -v pkill >/dev/null 2>&1; then
+      pkill -KILL -P "$pid" 2>/dev/null || true
+    fi
+  fi
+}
+
 wait_for_http() {
   local url="$1"
   local timeout_seconds="$2"
@@ -81,6 +121,86 @@ wait_for_http() {
   done
   warn "Tempo esgotado aguardando $label em $url."
   return 1
+}
+
+detect_ram_total_mb() {
+  if [[ -r /proc/meminfo ]]; then
+    awk '/^MemTotal:/ { printf "%d\n", int($2 / 1024); exit }' /proc/meminfo 2>/dev/null || true
+  fi
+}
+
+detect_vram_total_mb() {
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null \
+      | head -n 1 | tr -dc '0-9' || true
+  fi
+}
+
+# Resolve o perfil de memória ativo: 'low' (6 GB VRAM / 8 GB RAM) ou 'balanced'.
+resolve_memory_profile() {
+  if [[ "${SHADOW_LOW_MEMORY:-}" == "1" || "${SHADOW_LOW_MEMORY:-}" == "true" ]]; then
+    echo "low"
+    return 0
+  fi
+  case "${SHADOW_MEMORY_PROFILE:-auto}" in
+    low)
+      echo "low"
+      return 0
+      ;;
+    balanced|high|normal)
+      echo "balanced"
+      return 0
+      ;;
+  esac
+  local ram_mb vram_mb
+  ram_mb="$(detect_ram_total_mb)"
+  vram_mb="$(detect_vram_total_mb)"
+  if [[ -n "$ram_mb" && "$ram_mb" -lt 12288 ]]; then
+    echo "low"
+    return 0
+  fi
+  if [[ -n "$vram_mb" && "$vram_mb" -le 6500 ]]; then
+    echo "low"
+    return 0
+  fi
+  echo "balanced"
+}
+
+# Preenche o array global COMFYUI_ARGS com flags seguras para o perfil ativo.
+# NUNCA usa --force-fp16 nem --fp16-vae (causam imagens pretas na GTX 1660).
+build_comfyui_args() {
+  local host="$1"
+  local port="$2"
+  local profile="$3"
+
+  COMFYUI_ARGS=(--listen "$host" --port "$port")
+
+  if [[ "$profile" == "low" ]]; then
+    local reserve_vram="${SHADOW_COMFYUI_RESERVE_VRAM:-0.5}"
+    if [[ -n "$reserve_vram" && "$reserve_vram" != "0" ]]; then
+      COMFYUI_ARGS+=(--reserve-vram "$reserve_vram")
+    fi
+    # Em hosts com 8 GB de RAM, evitar pinned memory (~3 GB travados fora do swap).
+    if [[ "${SHADOW_COMFYUI_DISABLE_PINNED_MEMORY:-1}" != "0" ]]; then
+      COMFYUI_ARGS+=(--disable-pinned-memory)
+    fi
+  elif [[ -n "${SHADOW_COMFYUI_RESERVE_VRAM:-}" && "${SHADOW_COMFYUI_RESERVE_VRAM}" != "0" ]]; then
+    COMFYUI_ARGS+=(--reserve-vram "$SHADOW_COMFYUI_RESERVE_VRAM")
+  fi
+
+  if [[ "${SHADOW_COMFYUI_FP16_UNET:-0}" == "1" ]]; then
+    COMFYUI_ARGS+=(--fp16-unet)
+  fi
+
+  if [[ "${SHADOW_COMFYUI_CACHE_NONE:-0}" == "1" ]]; then
+    COMFYUI_ARGS+=(--cache-none)
+  fi
+
+  if [[ -n "${SHADOW_COMFYUI_EXTRA_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    local extra=(${SHADOW_COMFYUI_EXTRA_ARGS})
+    COMFYUI_ARGS+=("${extra[@]}")
+  fi
 }
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"

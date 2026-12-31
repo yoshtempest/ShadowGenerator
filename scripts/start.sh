@@ -18,6 +18,18 @@ COMFYUI_PID_FILE="$RUN_DIR/comfyui.pid"
 BACKEND_LOG="$RUN_DIR/backend.log"
 COMFYUI_LOG="$RUN_DIR/comfyui.log"
 
+MEMORY_PROFILE="$(resolve_memory_profile)"
+RAM_MB="$(detect_ram_total_mb)"
+VRAM_MB="$(detect_vram_total_mb)"
+export SHADOW_MEMORY_PROFILE="$MEMORY_PROFILE"
+
+if [[ "$MEMORY_PROFILE" == "low" ]]; then
+  log "Perfil conservador ativo (6 GB VRAM / 8 GB RAM — RAM: ${RAM_MB:-?} MB, VRAM: ${VRAM_MB:-?} MB)."
+  log "Limites de segurança e VAE tiled habilitados para evitar travamentos do desktop."
+else
+  log "Perfil de memória: $MEMORY_PROFILE (RAM: ${RAM_MB:-?} MB, VRAM: ${VRAM_MB:-?} MB)."
+fi
+
 mkdir -p "$RUN_DIR"
 
 # ---------------------------------------------------------------- frontend
@@ -36,10 +48,10 @@ else
   if [[ ! -x "$ENGINE_VENV/bin/python" || ! -f "$COMFYUI_DIR/main.py" ]]; then
     fail "ComfyUI não instalado. Rode ./scripts/install_engine.sh."
   fi
-  log "Iniciando ComfyUI em $COMFYUI_URL..."
+  build_comfyui_args "$COMFYUI_HOST" "$COMFYUI_PORT" "$MEMORY_PROFILE"
+  log "Iniciando ComfyUI em $COMFYUI_URL (${COMFYUI_ARGS[*]})..."
   start_detached "$COMFYUI_PID_FILE" "$COMFYUI_LOG" \
-    env -C "$COMFYUI_DIR" "$ENGINE_VENV/bin/python" main.py \
-    --listen "$COMFYUI_HOST" --port "$COMFYUI_PORT"
+    env -C "$COMFYUI_DIR" "$ENGINE_VENV/bin/python" main.py "${COMFYUI_ARGS[@]}"
 fi
 
 if ! is_http_up "$COMFYUI_URL/api/system_stats"; then
@@ -58,9 +70,10 @@ else
   if [[ ! -x "$BACKEND_DIR/.venv/bin/python" ]]; then
     fail "Ambiente do backend não encontrado. Rode ./scripts/setup.sh."
   fi
-  log "Iniciando backend em $BACKEND_URL..."
+  log "Iniciando backend em $BACKEND_URL (perfil $MEMORY_PROFILE)..."
   start_detached "$BACKEND_PID_FILE" "$BACKEND_LOG" \
-    env -C "$BACKEND_DIR" "$BACKEND_DIR/.venv/bin/python" -m app
+    env -C "$BACKEND_DIR" SHADOW_MEMORY_PROFILE="$MEMORY_PROFILE" \
+    "$BACKEND_DIR/.venv/bin/python" -m app
 fi
 
 if ! is_http_up "$BACKEND_URL/api/health"; then
@@ -72,9 +85,10 @@ fi
 cat <<EOF
 
 ShadowGenerator em execução:
-  Aplicação:  $BACKEND_URL
+  Aplicação:           $BACKEND_URL
   Documentação da API: $BACKEND_URL/api/docs
-  ComfyUI:    $COMFYUI_URL
+  ComfyUI:             $COMFYUI_URL
+  Perfil de memória:   $MEMORY_PROFILE
 
 Logs:
   $BACKEND_LOG
