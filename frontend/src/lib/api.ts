@@ -5,6 +5,7 @@ import type {
   HealthResponse,
   ImageListOut,
   ModelListOut,
+  PromptResearchOut,
   UpscaleImageRequest,
 } from '../types';
 
@@ -124,6 +125,17 @@ export function upscaleImage(
   payload: UpscaleImageRequest = {},
 ): Promise<GenerationOut> {
   return request<GenerationOut>(`/api/images/${encodeURIComponent(id)}/upscale`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function researchPrompt(payload: {
+  prompt: string;
+  style?: string;
+  language?: string;
+}): Promise<PromptResearchOut> {
+  return request<PromptResearchOut>('/api/prompts/research', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

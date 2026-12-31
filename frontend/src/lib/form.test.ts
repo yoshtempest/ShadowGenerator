@@ -107,6 +107,7 @@ describe('sanitizeForm', () => {
       hiresMode: 'pixel',
       detailEnhance: 'strong',
       sharpen: false,
+      webSearch: false,
       upscaleFactor: 2,
       upscaler: 'RealESRGAN_x4plus.pth',
       loras: [
@@ -142,6 +143,7 @@ describe('sanitizeForm', () => {
       hiresMode: 'pixel',
       detailEnhance: 'strong',
       sharpen: false,
+      webSearch: false,
       upscaleFactor: 2,
       upscaler: 'RealESRGAN_x4plus.pth',
       loras: [{ name: 'style.safetensors', strengthModel: 0.7, strengthClip: 0.6 }],
@@ -435,6 +437,7 @@ describe('buildGenerationRequest', () => {
       hires_mode: 'auto',
       detail_enhance: 'subtle',
       sharpen: true,
+      web_search: false,
       upscale_factor: 0,
       loras: [{ name: 'style.safetensors', strength_model: 0.7, strength_clip: 0.5 }],
     });
@@ -467,6 +470,26 @@ describe('buildGenerationRequest', () => {
     expect(
       buildGenerationRequest(formWith({ seedMode: 'fixed', seedValue: 'abc' })).seed,
     ).toBe(-1);
+  });
+
+  it('propaga webSearch (Tempest-AI) no sanitizeForm, payload e reutilização', () => {
+    const sanitized = sanitizeForm({ prompt: 'Goku of Dragon Ball anime', webSearch: true });
+    expect(sanitized.webSearch).toBe(true);
+    expect(buildGenerationRequest(sanitized).web_search).toBe(true);
+
+    const reused = applyImageToForm(
+      formWith({ webSearch: false }),
+      imageWith({
+        web_research: {
+          query: 'Goku appearance',
+          summary: 'Goku: cabelo preto espetado e quimono laranja.',
+          enriched_prompt: 'Goku, spiky black hair, orange gi',
+          sources: [],
+          used_llm: true,
+        },
+      }),
+    );
+    expect(reused.webSearch).toBe(true);
   });
 });
 

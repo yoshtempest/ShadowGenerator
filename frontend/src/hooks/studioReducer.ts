@@ -13,11 +13,13 @@ import type {
   StudioEvent,
   StylePresetInfo,
   SystemResources,
+  TempestStatus,
 } from '../types';
 
 export interface StudioState {
   engine: EngineStatus | null;
   system: SystemResources | null;
+  tempest: TempestStatus | null;
   queue: QueueStats;
   models: ModelInfo[];
   defaultModel: string | null;
@@ -46,6 +48,7 @@ export interface StudioState {
 export const initialStudioState: StudioState = {
   engine: null,
   system: null,
+  tempest: null,
   queue: { queued: 0, running: 0 },
   models: [],
   defaultModel: null,
@@ -175,6 +178,7 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         ...state,
         engine: action.health.engine,
         system: action.health.system ?? state.system,
+        tempest: action.health.tempest ?? state.tempest,
         queue: action.health.queue,
       };
 

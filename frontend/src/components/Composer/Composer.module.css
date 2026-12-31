@@ -1473,6 +1473,50 @@
   background: rgba(255, 255, 255, 0.02);
 }
 
+.tempestAutoRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tempestAutoRow input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: #f5b53f;
+  cursor: pointer;
+}
+
+.researchCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(110, 168, 255, 0.35);
+  background: rgba(110, 168, 255, 0.06);
+}
+
+.researchSources {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.72rem;
+}
+
+.researchSources a {
+  color: #9ec5ff;
+  text-decoration: none;
+}
+
+.researchSources a:hover {
+  text-decoration: underline;
+}
+
 .subsection {
   display: flex;
   flex-direction: column;

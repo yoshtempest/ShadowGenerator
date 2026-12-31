@@ -55,6 +55,7 @@ export interface ComposerForm {
   hiresMode: HiresMode;
   detailEnhance: DetailEnhanceMode;
   sharpen: boolean;
+  webSearch: boolean;
   upscaleFactor: number;
   upscaler: string;
   loras: LoraFormEntry[];
@@ -89,6 +90,7 @@ export const DEFAULT_FORM: ComposerForm = {
   hiresMode: 'auto',
   detailEnhance: 'subtle',
   sharpen: true,
+  webSearch: false,
   upscaleFactor: 0,
   upscaler: '',
   loras: [],
@@ -264,6 +266,7 @@ export function sanitizeForm(input: unknown): ComposerForm {
     hiresMode,
     detailEnhance,
     sharpen: typeof raw.sharpen === 'boolean' ? raw.sharpen : DEFAULT_FORM.sharpen,
+    webSearch: raw.webSearch === true,
     upscaleFactor,
     upscaler: typeof raw.upscaler === 'string' ? raw.upscaler.slice(0, 255) : '',
     loras: sanitizeLoras(raw.loras),
@@ -574,6 +577,7 @@ export function buildGenerationRequest(form: ComposerForm): GenerationRequest {
     hires_mode: form.hiresMode,
     detail_enhance: form.detailEnhance,
     sharpen: form.sharpen,
+    web_search: form.webSearch,
     upscale_factor: form.upscaleFactor,
     loras: form.loras.map((lora) => ({
       name: lora.name,
@@ -643,6 +647,7 @@ export function applyImageToForm(current: ComposerForm, image: ImageOut): Compos
     hiresMode,
     detailEnhance,
     sharpen: image.sharpen ?? current.sharpen,
+    webSearch: Boolean(image.web_search || image.web_research),
     upscaleFactor: image.upscale_factor ?? 0,
     upscaler: image.upscaler ?? '',
     loras,

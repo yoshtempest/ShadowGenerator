@@ -212,6 +212,7 @@ export const STATUS_LABELS: Record<GenerationStatus, string> = {
 
 export const STAGE_LABELS: Record<string, string> = {
   queued: 'Na fila',
+  researching: 'Pesquisando na web (Tempest-AI)',
   preparing: 'Preparando modelo',
   base: 'Difusão base',
   hires: 'Refino Hires fix',
@@ -224,6 +225,7 @@ export const STAGE_LABELS: Record<string, string> = {
 };
 
 export const STAGE_HINTS: Record<string, string> = {
+  researching: 'Buscando referências visuais na web via Tempest-AI para enriquecer o prompt…',
   preparing: 'Carregando modelo na GPU e preparando o workflow.',
   base: 'Primeira passada de difusão na resolução base.',
   hires: 'Segunda passada latente (Hires fix) refinando detalhes.',

@@ -4,6 +4,7 @@ export type GenerationStatus = 'queued' | 'running' | 'completed' | 'failed' | '
 
 export type GenerationStage =
   | 'queued'
+  | 'researching'
   | 'preparing'
   | 'base'
   | 'hires'
@@ -13,6 +14,40 @@ export type GenerationStage =
   | 'completed'
   | 'failed'
   | 'cancelled';
+
+export interface ResearchSource {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export interface WebResearchInfo {
+  original_prompt?: string;
+  enriched_prompt?: string;
+  summary?: string;
+  query?: string;
+  sources?: ResearchSource[];
+  used_llm?: boolean;
+  used_extract?: boolean;
+  cached?: boolean;
+  error?: string;
+}
+
+export interface PromptResearchOut {
+  original_prompt: string;
+  enriched_prompt: string;
+  summary: string;
+  query: string;
+  sources: ResearchSource[];
+  used_llm: boolean;
+  used_extract: boolean;
+  cached: boolean;
+}
+
+export interface TempestStatus {
+  configured: boolean;
+  url: string;
+}
 
 export interface GenerationMetrics {
   estimated_seconds?: number;
@@ -63,6 +98,8 @@ export interface ImageOut {
   hires_mode?: string;
   detail_enhance?: string;
   sharpen?: boolean;
+  web_search?: boolean;
+  web_research?: WebResearchInfo | null;
   denoise?: number;
   source_image_id?: string | null;
   source_image_url?: string | null;
@@ -106,6 +143,8 @@ export interface GenerationOut {
   hires_mode?: string;
   detail_enhance?: string;
   sharpen?: boolean;
+  web_search?: boolean;
+  web_research?: WebResearchInfo | null;
   denoise?: number;
   source_image_id?: string | null;
   source_image_url?: string | null;
@@ -222,6 +261,7 @@ export interface HealthResponse {
   engine: EngineStatus;
   queue: QueueStats;
   system?: SystemResources | null;
+  tempest?: TempestStatus | null;
 }
 
 export interface ImageListOut {
@@ -261,6 +301,7 @@ export interface GenerationRequest {
   hires_mode?: 'auto' | 'pixel' | 'latent';
   detail_enhance?: 'off' | 'subtle' | 'strong';
   sharpen?: boolean;
+  web_search?: boolean;
   source_image_id?: string;
   denoise?: number;
   upscale_factor?: number;

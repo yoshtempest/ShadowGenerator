@@ -33,6 +33,7 @@ Base local padrão: `http://127.0.0.1:8000`
 | `hires_mode` | `"auto"` (pixel-space se houver upscaler instalado), `"pixel"` ou `"latent"` |
 | `detail_enhance` | `"off"`, `"subtle"` (`FreeU_V2` + `RescaleCFG`) ou `"strong"` (`+ PAG`) |
 | `sharpen` | booleano; Unsharp Mask sutil pós-geração |
+| `web_search` | booleano (padrão `false`); quando `true`, consulta a **Tempest-AI** antes de gerar para enriquecer o prompt com detalhes visuais concretos (requer `SHADOW_TEMPEST_API_KEY`) |
 | `source_image_id` / `denoise` | Obrigatório em `img2img`; `denoise` entre 0,15 e 0,9 (padrão 0,38) |
 | Famílias de modelo | `sd15` e `sdxl` executáveis; `flux`/`sd3` aparecem desabilitadas |
 | `sampler` | `dpmpp_2m` (padrão), `dpmpp_2m_sde`, `dpmpp_3m_sde`, `euler`, `euler_ancestral`, `heun` |
@@ -199,7 +200,37 @@ curl -s http://127.0.0.1:8000/api/health
     "error": null,
     "checked_at": "2026-12-30T01:34:35.047061Z"
   },
-  "queue": { "queued": 0, "running": 0 }
+  "queue": { "queued": 0, "running": 0 },
+  "tempest": { "configured": true, "url": "https://ai.buscar.app.br" }
+}
+```
+
+### `POST /api/prompts/research`
+
+Pesquisa um assunto na web via **Tempest-AI** (`GET /api/searxng/search`, `POST /api/extract` quando necessário e `POST /api/openai/v1/chat/completions` com fallback determinístico) e devolve um prompt visual enriquecido em inglês, resumo em pt-BR e fontes clicáveis. Requer `SHADOW_TEMPEST_API_KEY` no `.env` (retorna `503` se não configurado ou `502` em caso de falha na Tempest-AI).
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/prompts/research \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "Goku of Dragon Ball anime", "style": "anime"}'
+```
+
+```json
+{
+  "original_prompt": "Goku of Dragon Ball anime",
+  "enriched_prompt": "Goku from Dragon Ball anime, spiky wild black hair, orange martial arts gi over blue undershirt, blue wristbands and sash, Kame kanji emblem, dynamic anime cel shading",
+  "summary": "Goku: cabelo preto espetado, quimono laranja com camiseta e faixas azuis no estilo anime Dragon Ball.",
+  "query": "Goku of Dragon Ball anime appearance visual design",
+  "sources": [
+    {
+      "title": "Son Goku - Dragon Ball Wiki",
+      "url": "https://...",
+      "snippet": "..."
+    }
+  ],
+  "used_llm": true,
+  "used_extract": false,
+  "cached": false
 }
 ```
 
@@ -416,7 +447,7 @@ Tipos de evento:
 | `heartbeat` | `{"ts": "<ISO UTC>"}` |
 | `generation.created` | `{"generation": GenerationOut}` |
 | `generation.progress` | `{"id", "status", "stage", "stage_label", "progress", "current_step", "current_image", "total_steps"}` (`progress` limitado a 99% enquanto `running`) |
-| `generation.stage` | mesmo payload de `generation.progress`, emitido a cada transição de estágio (`preparing`, `base`, `hires`, `vae`, `upscale`, `saving`) |
+| `generation.stage` | mesmo payload de `generation.progress`, emitido a cada transição de estágio (`preparing`, `researching`, `base`, `hires`, `vae`, `upscale`, `saving`) |
 | `generation.updated` | `{"generation": GenerationOut}` (inclui `stage`, `stage_label` e `metrics`; `progress = 100` somente quando `completed`) |
 | `generation.deleted` | `{"id": "<generation_id>", "image_ids": ["..."]}` |
 | `image.created` | `{"image": ImageOut}` |

@@ -95,6 +95,14 @@ export function imageMetaItems(image: ImageOut): MetaItem[] {
   if (image.sharpen) {
     items.push({ label: 'Nitidez final', value: 'Unsharp sutil' });
   }
+  if (image.web_research?.summary) {
+    const count = image.web_research.sources?.length ?? 0;
+    items.push({
+      label: 'Busca Tempest-AI',
+      value: count > 0 ? `${count} ${count === 1 ? 'fonte' : 'fontes'}` : 'Ativa',
+      title: image.web_research.summary,
+    });
+  }
   if (image.mode === 'img2img' && image.denoise != null) {
     items.push({ label: 'Modo', value: `img2img (denoise ${formatDenoise(image.denoise)})` });
   } else if (image.mode === 'upscale') {

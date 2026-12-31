@@ -394,6 +394,12 @@ function ImageView({
               <span className={styles.negativeLabel}>Prompt negativo:</span> {image.negative_prompt}
             </p>
           )}
+          {image.web_research?.summary && (
+            <p className={styles.negativeText}>
+              <span className={styles.negativeLabel}>Busca Tempest-AI:</span>{' '}
+              {image.web_research.summary}
+            </p>
+          )}
         </div>
 
         <dl className={styles.metaGrid}>

@@ -7,6 +7,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
+import { errorMessage, researchPrompt } from '../../lib/api';
 import {
   CUSTOM_RESOLUTION_ID,
   DEFAULT_NEGATIVE_PROMPT,
@@ -51,6 +52,8 @@ import type {
   GenerationRequest,
   ModelInfo,
   ProfileLimits,
+  PromptResearchOut,
+  TempestStatus,
 } from '../../types';
 import {
   CheckIcon,
@@ -85,6 +88,7 @@ interface ComposerProps {
   activeJob: GenerationOut | null;
   submitting: boolean;
   limits?: ProfileLimits;
+  tempest?: TempestStatus | null;
   onGenerate: (payload: GenerationRequest, estimatedSeconds?: number) => Promise<GenerationOut | null>;
   onRefreshModels: () => Promise<boolean>;
 }
@@ -180,6 +184,7 @@ export function Composer({
   activeJob,
   submitting,
   limits = DEFAULT_PROFILE_LIMITS,
+  tempest = null,
   onGenerate,
   onRefreshModels,
 }: ComposerProps) {
@@ -187,6 +192,9 @@ export function Composer({
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [builder, setBuilder] = useState<PromptBuilderState>(EMPTY_BUILDER);
+  const [researching, setResearching] = useState(false);
+  const [researchResult, setResearchResult] = useState<PromptResearchOut | null>(null);
+  const [researchError, setResearchError] = useState<string | null>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const customWidthRef = useRef<HTMLInputElement>(null);
   const seedRef = useRef<HTMLInputElement>(null);
@@ -380,6 +388,30 @@ export function Composer({
     onChange({ prompt: builderPreview.slice(0, LIMITS.maxPromptLength) });
     promptRef.current?.focus();
   }, [builderPreview, onChange]);
+
+  const handleResearch = useCallback(async () => {
+    const trimmed = form.prompt.trim();
+    if (!trimmed || researching) return;
+    setResearching(true);
+    setResearchError(null);
+    try {
+      const result = await researchPrompt({ prompt: trimmed, style: form.style });
+      setResearchResult(result);
+    } catch (error) {
+      setResearchError(errorMessage(error));
+    } finally {
+      setResearching(false);
+    }
+  }, [form.prompt, form.style, researching]);
+
+  const applyResearchPrompt = useCallback(() => {
+    if (!researchResult?.enriched_prompt) return;
+    onChange({
+      prompt: researchResult.enriched_prompt.slice(0, LIMITS.maxPromptLength),
+      webSearch: false,
+    });
+    promptRef.current?.focus();
+  }, [onChange, researchResult]);
 
   const applySdxlPreset = useCallback(() => {
     const fast = Boolean(selectedModel?.is_fast_model);
@@ -735,13 +767,92 @@ export function Composer({
           <button
             type="button"
             className={styles.linkButton}
+            onClick={() => void handleResearch()}
+            disabled={researching || !form.prompt.trim() || !serverOnline || tempest?.configured === false}
+            title={
+              tempest?.configured === false
+                ? 'Configure SHADOW_TEMPEST_API_KEY no arquivo .env para usar a busca web Tempest-AI.'
+                : 'Busca detalhes visuais do assunto na web via Tempest-AI (ex.: Goku of Dragon Ball anime)'
+            }
+          >
+            {researching ? 'Pesquisando na Tempest-AI…' : 'Pesquisar na web (Tempest-AI)'}
+          </button>
+          <button
+            type="button"
+            className={styles.linkButton}
             onClick={() => setBuilderOpen((open) => !open)}
             aria-expanded={builderOpen}
           >
-            {builderOpen ? 'Fechar construtor de prompt' : 'Construtor de prompt (pt-BR → inglês)'}
+            {builderOpen ? 'Fechar construtor de prompt' : 'Construtor de prompt'}
           </button>
-          <span className={styles.fieldHint}>Monta um prompt estruturado, offline.</span>
         </div>
+
+        <label className={styles.tempestAutoRow}>
+          <input
+            type="checkbox"
+            checked={form.webSearch}
+            disabled={tempest?.configured === false}
+            onChange={(event) => onChange({ webSearch: event.target.checked })}
+          />
+          <span>
+            Pesquisar automaticamente na Tempest-AI ao gerar
+            {tempest?.configured === false && (
+              <span className={styles.helpSubtle}>
+                {' '}
+                (defina <code>SHADOW_TEMPEST_API_KEY</code> no <code>.env</code>)
+              </span>
+            )}
+          </span>
+        </label>
+
+        {researchError && (
+          <p className={styles.error} role="alert">
+            {researchError}
+          </p>
+        )}
+
+        {researchResult && (
+          <div className={styles.researchCard}>
+            <div className={styles.labelRow}>
+              <span className={styles.label}>Referência visual (Tempest-AI)</span>
+              <button
+                type="button"
+                className={styles.linkButton}
+                onClick={() => setResearchResult(null)}
+              >
+                Fechar
+              </button>
+            </div>
+            <p className={styles.help}>{researchResult.summary}</p>
+            <p className={styles.builderPreview}>
+              <span>Prompt sugerido:</span> {researchResult.enriched_prompt}
+            </p>
+            {researchResult.sources.length > 0 && (
+              <ul className={styles.researchSources}>
+                {researchResult.sources.map((src) => (
+                  <li key={src.url}>
+                    <a href={src.url} target="_blank" rel="noopener noreferrer">
+                      {src.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className={styles.builderActions}>
+              <button
+                type="button"
+                className={styles.primarySmall}
+                onClick={applyResearchPrompt}
+              >
+                Aplicar ao prompt
+              </button>
+              <span className={styles.helpSubtle}>
+                {researchResult.used_llm ? 'Sintetizado pelo LLM Tempest-AI' : 'Via SearXNG Tempest-AI'}
+                {researchResult.cached ? ' · cache' : ''}
+              </span>
+            </div>
+          </div>
+        )}
         {builderOpen && (
           <div className={styles.builder}>
             <p className={styles.help}>

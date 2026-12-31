@@ -2,7 +2,7 @@
 
 Aplicação web **100% local** para geração de imagens com Inteligência Artificial, feita para rodar no próprio computador sem APIs pagas, assinaturas ou envio de dados para a nuvem. O frontend em português (pt-BR) conversa com um backend FastAPI que orquestra fila, histórico, arquivos e WebSocket, enquanto o **ComfyUI** executa os workflows de **Stable Diffusion 1.5** na GPU.
 
-Depois de instalado, o uso é totalmente offline: não há fontes, CDNs, telemetria ou chamadas externas.
+Depois de instalado, o uso padrão é offline (sem fontes externas, CDNs ou telemetria). Opcionalmente, você pode ativar a **busca web via Tempest-AI** (`SHADOW_TEMPEST_API_KEY` no `.env`) para pesquisar referências visuais de personagens, objetos ou cenários específicos antes de gerar a imagem.
 
 ## Recursos
 
@@ -18,9 +18,10 @@ Depois de instalado, o uso é totalmente offline: não há fontes, CDNs, telemet
 - **Progresso em tempo real por WebSocket**, incluindo soma das etapas do Hires fix e da geração base
 - **Metadados completos e reprodutibilidade:** modelo, VAE, Clip Skip, amostrador/agendador, estilo, prompts original e final, seed efetiva, dimensões base/difusão/saída, Hires, upscaler e LoRAs — exibidos no Viewer/Lightbox, reaproveitados por **Reutilizar** e embutidos no PNG baixado (`shadowgenerator` + `parameters`)
 - **Galeria, histórico, lightbox, fila com um worker, cancelamento, exclusão e recuperação após reinício**
-- **Catálogo dinâmico:** varredura de checkpoints, VAEs, upscalers e LoRAs; famílias não suportadas aparecem desabilitadas com explicação
+- **Catálogo dinâmico:** varredura de checkpoints (SD 1.5 e SDXL), VAEs, upscalers, LoRAs e embeddings; famílias não suportadas aparecem desabilitadas com explicação
+- **Busca web visual (Tempest-AI, opcional):** quando configurado `SHADOW_TEMPEST_API_KEY` no `.env`, permite pesquisar na web via [Tempest-AI](https://ai.buscar.app.br/docs) (SearXNG + extração + síntese visual) para descrever assuntos que o modelo local não conhece bem (ex.: `"Goku of Dragon Ball anime"`) antes ou durante a geração
 
-Ainda **não implementados**: img2img, inpainting/outpainting, ControlNet, IP-Adapter, tradução automática offline (Argos/LLM), FaceDetailer, remoção de fundo, perfis de identidade, tela de download dentro do app e SDXL/Flux. Veja [MELHORIAS_QUALIDADE_VISUAL.md](MELHORIAS_QUALIDADE_VISUAL.md) e [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Ainda **não implementados**: inpainting/outpainting, ControlNet, IP-Adapter, tradução automática offline (Argos/LLM), FaceDetailer, remoção de fundo, perfis de identidade e Flux. Veja [MELHORIAS_QUALIDADE_VISUAL.md](MELHORIAS_QUALIDADE_VISUAL.md) e [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Arquitetura em resumo
 

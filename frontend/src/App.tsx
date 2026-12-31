@@ -425,6 +425,7 @@ export default function App() {
               activeJob={state.activeJob}
               submitting={submitting}
               limits={state.system?.limits ?? DEFAULT_PROFILE_LIMITS}
+              tempest={state.tempest}
               onGenerate={handleGenerate}
               onRefreshModels={refreshModels}
             />
