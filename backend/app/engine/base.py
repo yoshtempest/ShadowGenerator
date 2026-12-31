@@ -13,6 +13,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from app.constants import (
+    MAX_OUTPUT_DIMENSION,
+    MAX_OUTPUT_PIXELS,
+    VAE_TILE_OVERLAP,
+    VAE_TILE_SIZE,
+)
+
 
 @dataclass(frozen=True)
 class EngineHealth:
@@ -60,9 +67,14 @@ class GenerationSpec:
     hires_fix: bool = False
     hires_scale: float = 1.5
     hires_denoise: float = 0.45
-    hires_steps: int = 15
+    hires_steps: int = 12
     upscale_factor: int = 0
     upscaler: str | None = None
+    tiled_vae: bool = False
+    vae_tile_size: int = VAE_TILE_SIZE
+    vae_tile_overlap: int = VAE_TILE_OVERLAP
+    max_output_dimension: int = MAX_OUTPUT_DIMENSION
+    max_output_pixels: int = MAX_OUTPUT_PIXELS
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -75,6 +87,7 @@ class ImageResult:
 
 
 ProgressCallback = Callable[[int, int], Awaitable[None] | None]
+StageCallback = Callable[[str, str | None], Awaitable[None] | None]
 
 
 class Engine(ABC):
@@ -98,6 +111,7 @@ class Engine(ABC):
         spec: GenerationSpec,
         *,
         on_progress: ProgressCallback | None = None,
+        on_stage: StageCallback | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> ImageResult:
         """Gera uma imagem. Deve lançar GenerationCancelledError se cancelada."""
@@ -105,6 +119,10 @@ class Engine(ABC):
     @abstractmethod
     async def interrupt(self) -> None:
         """Interrompe a geração em andamento, se houver."""
+
+    async def free_memory(self) -> None:
+        """Libera caches intermediários de memória no motor quando suportado."""
+        return None
 
 
 def is_cancelled(cancel_event: asyncio.Event | None) -> bool:

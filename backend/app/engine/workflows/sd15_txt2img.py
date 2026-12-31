@@ -1,6 +1,7 @@
 """Workflow txt2img para checkpoints Stable Diffusion 1.5.
 
-Inclui VAE dedicado opcional, CLIP skip, cadeia de LoRAs, Hires fix (segunda
+Inclui VAE dedicado opcional, VAE decodificado em tiles (VAEDecodeTiled) para
+evitar picos de RAM/VRAM, CLIP skip, cadeia de LoRAs, Hires fix (segunda
 passada latente) e upscale opcional com modelo. Os nós 1-7 mantêm IDs estáveis
 (o ComfyEngine localiza a imagem no nó de saída "7"); recursos extras usam IDs 8+.
 """
@@ -14,9 +15,9 @@ from app.domain import ModelFamily
 from app.engine.base import GenerationSpec
 from app.engine.workflows.registry import WorkflowTemplate, workflow_registry
 from app.exceptions import AssetNotInstalledError
-from app.quality import compute_render_plan
+from app.quality import clamp_output_dimensions, compute_render_plan, should_use_tiled_vae
 
-WORKFLOW_VERSION = "sd15_txt2img@2"
+WORKFLOW_VERSION = "sd15_txt2img@3"
 
 # IDs estáveis dos nós base.
 NODE_CHECKPOINT = "1"
@@ -53,7 +54,7 @@ def build_txt2img_sd15(spec: GenerationSpec) -> dict[str, Any]:
         },
     }
 
-    # ------------------------------------------------------------ VAE
+    # ------------------------------------------------------------ plano de renderização
     plan = compute_render_plan(
         spec.width,
         spec.height,
@@ -61,6 +62,16 @@ def build_txt2img_sd15(spec: GenerationSpec) -> dict[str, Any]:
         hires_scale=spec.hires_scale,
         upscale_factor=spec.upscale_factor,
     )
+    output_width, output_height = plan.output_width, plan.output_height
+    if spec.upscale_factor > 0:
+        output_width, output_height = clamp_output_dimensions(
+            plan.diffusion_width * spec.upscale_factor,
+            plan.diffusion_height * spec.upscale_factor,
+            max_dim=spec.max_output_dimension,
+            max_pixels=spec.max_output_pixels,
+        )
+
+    # ------------------------------------------------------------ VAE
     vae_source: list[Any] = [NODE_CHECKPOINT, 2]
     if spec.vae and spec.vae != EMBEDDED_VAE:
         graph[NODE_VAE] = {
@@ -173,11 +184,28 @@ def build_txt2img_sd15(spec: GenerationSpec) -> dict[str, Any]:
         final_latent = [NODE_HIRES_SAMPLER, 0]
 
     # ------------------------------------------------------------ decodificação
-    graph[NODE_DECODE] = {
-        "class_type": "VAEDecode",
-        "inputs": {"samples": final_latent, "vae": vae_source},
-        "_meta": {"title": "Decodificar VAE"},
-    }
+    use_tiled = should_use_tiled_vae(
+        plan.diffusion_width, plan.diffusion_height, force=spec.tiled_vae
+    )
+    if use_tiled:
+        graph[NODE_DECODE] = {
+            "class_type": "VAEDecodeTiled",
+            "inputs": {
+                "samples": final_latent,
+                "vae": vae_source,
+                "tile_size": spec.vae_tile_size,
+                "overlap": spec.vae_tile_overlap,
+                "temporal_size": 64,
+                "temporal_overlap": 8,
+            },
+            "_meta": {"title": "Decodificar VAE (tiled)"},
+        }
+    else:
+        graph[NODE_DECODE] = {
+            "class_type": "VAEDecode",
+            "inputs": {"samples": final_latent, "vae": vae_source},
+            "_meta": {"title": "Decodificar VAE"},
+        }
     final_image: list[Any] = [NODE_DECODE, 0]
 
     # ------------------------------------------------------------ upscale com modelo
@@ -204,8 +232,8 @@ def build_txt2img_sd15(spec: GenerationSpec) -> dict[str, Any]:
             "inputs": {
                 "image": [NODE_UPSCALE_IMAGE, 0],
                 "upscale_method": "lanczos",
-                "width": plan.output_width,
-                "height": plan.output_height,
+                "width": output_width,
+                "height": output_height,
                 "crop": "disabled",
             },
             "_meta": {"title": "Ajustar resolução final"},

@@ -10,31 +10,51 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.config import Settings
+from app.domain import GenerationStage
 from app.engine.base import (
     Engine,
     EngineHealth,
     GenerationSpec,
     ImageResult,
     ProgressCallback,
+    StageCallback,
     is_cancelled,
 )
 from app.engine.comfy_client import ComfyClient
 from app.engine.workflows import workflow_registry
 from app.engine.workflows.sd15_txt2img import (
+    NODE_DECODE,
     NODE_HIRES_SAMPLER,
+    NODE_HIRES_UPSCALE,
     NODE_SAMPLER,
+    NODE_SAVE,
+    NODE_UPSCALE_IMAGE,
+    NODE_UPSCALE_MODEL,
+    NODE_UPSCALE_SCALE,
     WORKFLOW_VERSION,
 )
 from app.exceptions import (
     EngineError,
     EngineGenerationError,
+    EngineUnavailableError,
     GenerationCancelledError,
     UnsupportedModelError,
 )
 
 logger = logging.getLogger(__name__)
 
-OUTPUT_NODE_ID = "7"
+OUTPUT_NODE_ID = NODE_SAVE
+
+_NODE_TO_STAGE: dict[str, str] = {
+    NODE_SAMPLER: GenerationStage.BASE.value,
+    NODE_HIRES_UPSCALE: GenerationStage.HIRES.value,
+    NODE_HIRES_SAMPLER: GenerationStage.HIRES.value,
+    NODE_DECODE: GenerationStage.VAE.value,
+    NODE_UPSCALE_MODEL: GenerationStage.UPSCALE.value,
+    NODE_UPSCALE_IMAGE: GenerationStage.UPSCALE.value,
+    NODE_UPSCALE_SCALE: GenerationStage.UPSCALE.value,
+    NODE_SAVE: GenerationStage.SAVING.value,
+}
 
 
 def humanize_comfy_error(message: str) -> str:
@@ -43,8 +63,22 @@ def humanize_comfy_error(message: str) -> str:
     lowered = text.lower()
     if "out of memory" in lowered or "outofmemory" in lowered:
         return (
-            "VRAM insuficiente na GPU. Tente uma resolução menor (por exemplo, 512 × 512) "
-            "ou feche outros programas que estejam usando a placa de vídeo."
+            "VRAM insuficiente na GPU (ou RAM esgotada) durante a geração. Reduza a resolução, "
+            "diminua os passos ou desative o Hires fix/upscale e feche programas pesados."
+        )
+    if (
+        "cannot allocate memory" in lowered
+        or "bad_alloc" in lowered
+        or "memoryerror" in lowered
+    ):
+        return (
+            "Memória RAM insuficiente durante a geração. Reduza a resolução, desative o "
+            "Hires fix/upscale e feche outros programas."
+        )
+    if "cuda error" in lowered or "cublas" in lowered or "cudnn" in lowered:
+        return (
+            "A GPU relatou um erro de CUDA durante a geração. Tente reduzir a resolução "
+            f"ou reiniciar o motor ComfyUI. Detalhe: {text}"
         )
     if "no module named" in lowered:
         return f"O ComfyUI relatou uma dependência ausente: {text}"
@@ -115,11 +149,15 @@ class ComfyEngine(Engine):
         except EngineError as exc:
             logger.warning("Não foi possível interromper o ComfyUI: %s", exc)
 
+    async def free_memory(self) -> None:
+        await self.client.free_memory(unload_models=False)
+
     async def generate(
         self,
         spec: GenerationSpec,
         *,
         on_progress: ProgressCallback | None = None,
+        on_stage: StageCallback | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> ImageResult:
         template = workflow_registry.resolve(spec.mode, spec.model_family)
@@ -132,32 +170,80 @@ class ComfyEngine(Engine):
         if is_cancelled(cancel_event):
             raise GenerationCancelledError("Geração cancelada antes do envio.")
 
+        await self._emit_stage(on_stage, GenerationStage.PREPARING.value, None)
         prompt_id = await self.client.submit(workflow)
         loop = asyncio.get_running_loop()
         started_at = loop.time()
+        last_activity_at = started_at
         last_progress: tuple[int, int] | None = None
+        last_stage: str = GenerationStage.PREPARING.value
+        last_node: str | None = None
+        consecutive_history_errors = 0
         total_steps = spec.steps + (spec.hires_steps if spec.hires_fix else 0)
+        stall_timeout = max(0.05, float(self.settings.generation_stall_timeout_seconds))
+        generation_timeout = max(0.05, float(self.settings.generation_timeout_seconds))
+
         try:
             while True:
                 if is_cancelled(cancel_event):
                     await self.interrupt()
                     raise GenerationCancelledError("Geração cancelada pelo usuário.")
-                if loop.time() - started_at > self.settings.generation_timeout_seconds:
+
+                now = loop.time()
+                if now - started_at > generation_timeout:
                     await self.interrupt()
                     raise EngineGenerationError(
-                        "A geração excedeu o tempo limite e foi interrompida. "
-                        "Tente reduzir a resolução ou os steps."
+                        "A geração excedeu o tempo limite (possível sobrecarga de memória/GPU) "
+                        "e foi interrompida. Reduza a resolução, os passos ou desative o "
+                        "Hires/upscale."
+                    )
+                if now - last_activity_at > stall_timeout:
+                    await self.interrupt()
+                    raise EngineGenerationError(
+                        "A geração ficou sem progresso por muito tempo (possível falta de "
+                        "memória/OOM) e foi interrompida. Reduza a resolução, os passos ou "
+                        "desative o Hires/upscale."
                     )
 
                 progress = self._combined_progress(spec, prompt_id)
                 if progress is not None and progress != last_progress:
                     last_progress = progress
+                    last_activity_at = now
                     if on_progress is not None:
                         result = on_progress(*progress)
                         if inspect.isawaitable(result):
                             await result
 
-                history = await self.client.get_history(prompt_id)
+                current_node = self.client.executing_node(prompt_id)
+                if current_node != last_node:
+                    last_node = current_node
+                    last_activity_at = now
+
+                inferred_stage = self._infer_stage(spec, prompt_id, progress, current_node)
+                if inferred_stage != last_stage:
+                    last_stage = inferred_stage
+                    last_activity_at = now
+                    await self._emit_stage(on_stage, inferred_stage, None)
+
+                try:
+                    history = await self.client.get_history(prompt_id)
+                    consecutive_history_errors = 0
+                except EngineUnavailableError:
+                    consecutive_history_errors += 1
+                    if is_cancelled(cancel_event):
+                        await self.interrupt()
+                        raise GenerationCancelledError("Geração cancelada pelo usuário.") from None
+                    if consecutive_history_errors >= 12 and (now - last_activity_at) > 30.0:
+                        raise EngineGenerationError(
+                            "O ComfyUI deixou de responder durante a geração (possível "
+                            "OOM/travamento). Verifique .run/comfyui.log e reduza a resolução "
+                            "ou passos."
+                        ) from None
+                    await self._sleep_or_cancel(
+                        min(2.0, self.settings.engine_poll_interval_seconds * 2), cancel_event
+                    )
+                    continue
+
                 entry = history.get(prompt_id) if isinstance(history, dict) else None
                 if entry:
                     status = entry.get("status") or {}
@@ -170,11 +256,18 @@ class ComfyEngine(Engine):
                         raise EngineGenerationError(humanize_comfy_error(message))
                     image_ref = self._find_output_image(outputs)
                     if image_ref is not None:
+                        if is_cancelled(cancel_event):
+                            raise GenerationCancelledError("Geração cancelada pelo usuário.")
+                        if last_stage != GenerationStage.SAVING.value:
+                            last_stage = GenerationStage.SAVING.value
+                            await self._emit_stage(on_stage, GenerationStage.SAVING.value, None)
                         data = await self.client.get_image(
                             image_ref["filename"],
                             image_ref.get("subfolder", ""),
                             image_ref.get("type", "output"),
                         )
+                        if is_cancelled(cancel_event):
+                            raise GenerationCancelledError("Geração cancelada pelo usuário.")
                         if on_progress is not None:
                             result = on_progress(total_steps, total_steps)
                             if inspect.isawaitable(result):
@@ -189,6 +282,8 @@ class ComfyEngine(Engine):
                                 "comfy_subfolder": image_ref.get("subfolder", ""),
                                 "workflow_version": WORKFLOW_VERSION,
                                 "vae": spec.vae,
+                                "tiled_vae": workflow.get(NODE_DECODE, {}).get("class_type")
+                                == "VAEDecodeTiled",
                                 "clip_skip": spec.clip_skip,
                                 "loras": [
                                     {
@@ -213,6 +308,42 @@ class ComfyEngine(Engine):
                 )
         finally:
             self.client.clear_prompt_state(prompt_id)
+
+    def _infer_stage(
+        self,
+        spec: GenerationSpec,
+        prompt_id: str,
+        progress: tuple[int, int] | None,
+        current_node: str | None,
+    ) -> str:
+        if current_node and current_node in _NODE_TO_STAGE:
+            return _NODE_TO_STAGE[current_node]
+        if progress is None:
+            return GenerationStage.PREPARING.value
+        current, total = progress
+        if total > 0 and current >= total:
+            if spec.upscale_factor > 0 and current_node in (
+                NODE_UPSCALE_MODEL,
+                NODE_UPSCALE_IMAGE,
+                NODE_UPSCALE_SCALE,
+            ):
+                return GenerationStage.UPSCALE.value
+            return GenerationStage.VAE.value
+        if spec.hires_fix and current >= spec.steps:
+            return GenerationStage.HIRES.value
+        if current > 0:
+            return GenerationStage.BASE.value
+        return GenerationStage.PREPARING.value
+
+    @staticmethod
+    async def _emit_stage(
+        on_stage: StageCallback | None, stage: str, detail: str | None
+    ) -> None:
+        if on_stage is None:
+            return
+        result = on_stage(stage, detail)
+        if inspect.isawaitable(result):
+            await result
 
     def _combined_progress(
         self, spec: GenerationSpec, prompt_id: str

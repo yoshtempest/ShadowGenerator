@@ -44,8 +44,8 @@ def _bytes_to_mb(value: Any) -> int | None:
 class ComfyClient:
     """Fala com o ComfyUI em http://host:porta.
 
-    - Requisições REST via httpx (health, /prompt, /history, /view, /interrupt).
-    - WebSocket em segundo plano para capturar o progresso por step em tempo real.
+    - Requisições REST via httpx (health, /prompt, /history, /view, /interrupt, /free).
+    - WebSocket em segundo plano para capturar progresso por step e nó atual em tempo real.
       A correção nunca depende do WebSocket: o engine também consulta /history.
     """
 
@@ -54,7 +54,7 @@ class ComfyClient:
         base_url: str,
         client_id: str | None = None,
         *,
-        health_timeout: float = 2.0,
+        health_timeout: float = 8.0,
         request_timeout: float = 30.0,
         http_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -69,6 +69,7 @@ class ComfyClient:
         self._active_prompt_id: str | None = None
         self._progress: dict[str, tuple[int, int]] = {}
         self._progress_by_node: dict[str, dict[str, tuple[int, int]]] = {}
+        self._executing_node: dict[str, str | None] = {}
         self._ws_errors: dict[str, str] = {}
 
     # ------------------------------------------------------------------ ciclo de vida
@@ -90,7 +91,7 @@ class ComfyClient:
 
     def _ensure_http(self) -> httpx.AsyncClient:
         if self._http is None or self._http.is_closed:
-            timeout = httpx.Timeout(self._request_timeout, connect=3.0)
+            timeout = httpx.Timeout(self._request_timeout, connect=5.0)
             self._http = httpx.AsyncClient(
                 base_url=self.base_url, timeout=timeout, transport=self._http_transport
             )
@@ -155,8 +156,9 @@ class ComfyClient:
 
     async def get_history(self, prompt_id: str) -> dict[str, Any]:
         http = self._ensure_http()
+        history_timeout = min(self._request_timeout, 15.0)
         try:
-            response = await http.get(f"/api/history/{prompt_id}")
+            response = await http.get(f"/api/history/{prompt_id}", timeout=history_timeout)
         except httpx.HTTPError as exc:
             raise EngineUnavailableError(
                 "Falha de comunicação com o ComfyUI durante o acompanhamento da geração."
@@ -189,13 +191,25 @@ class ComfyClient:
     async def interrupt(self) -> None:
         http = self._ensure_http()
         try:
-            response = await http.post("/api/interrupt")
+            response = await http.post("/api/interrupt", timeout=10.0)
         except httpx.HTTPError as exc:
             raise EngineUnavailableError(
                 "Não foi possível interromper a geração: ComfyUI indisponível."
             ) from exc
         if response.status_code >= 400:
             raise EngineError(f"O ComfyUI recusou a interrupção (HTTP {response.status_code}).")
+
+    async def free_memory(self, *, unload_models: bool = False) -> None:
+        """Pede ao ComfyUI para liberar tensores/caches intermediários (best-effort)."""
+        http = self._ensure_http()
+        try:
+            await http.post(
+                "/api/free",
+                json={"unload_models": unload_models, "free_memory": True},
+                timeout=5.0,
+            )
+        except httpx.HTTPError as exc:
+            logger.debug("Não foi possível liberar cache intermediário no ComfyUI: %s", exc)
 
     def _format_prompt_error(self, response: httpx.Response) -> str:
         try:
@@ -238,12 +252,16 @@ class ComfyClient:
     def node_progress(self, prompt_id: str, node_id: str) -> tuple[int, int] | None:
         return self._progress_by_node.get(prompt_id, {}).get(node_id)
 
+    def executing_node(self, prompt_id: str) -> str | None:
+        return self._executing_node.get(prompt_id)
+
     def ws_error(self, prompt_id: str) -> str | None:
         return self._ws_errors.get(prompt_id)
 
     def clear_prompt_state(self, prompt_id: str) -> None:
         self._progress.pop(prompt_id, None)
         self._progress_by_node.pop(prompt_id, None)
+        self._executing_node.pop(prompt_id, None)
         self._ws_errors.pop(prompt_id, None)
 
     def _ws_url(self) -> str:
@@ -294,7 +312,17 @@ class ComfyClient:
         if not isinstance(data, dict):
             return
 
-        if message_type == "progress":
+        if message_type == "executing":
+            prompt_id = data.get("prompt_id") or self._active_prompt_id
+            if not prompt_id:
+                return
+            node_id = data.get("node")
+            self._remember(
+                self._executing_node,
+                str(prompt_id),
+                str(node_id) if node_id is not None else None,
+            )
+        elif message_type == "progress":
             prompt_id = data.get("prompt_id") or self._active_prompt_id
             if not prompt_id:
                 return
@@ -313,6 +341,7 @@ class ComfyClient:
             if node_id is not None:
                 bucket = self._progress_by_node.setdefault(str(prompt_id), {})
                 self._remember(bucket, str(node_id), entry)
+                self._remember(self._executing_node, str(prompt_id), str(node_id))
         elif message_type in ("execution_error", "execution_interrupted"):
             prompt_id = data.get("prompt_id") or self._active_prompt_id
             if not prompt_id:

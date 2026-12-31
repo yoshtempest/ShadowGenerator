@@ -91,7 +91,7 @@ async def test_generation_persists_quality_params_and_png_metadata(
         assert created["loras"] == [
             {"name": "style.safetensors", "strength_model": 0.7, "strength_clip": 0.6}
         ]
-        assert (created["output_width"], created["output_height"]) == (1360, 2048)
+        assert (created["output_width"], created["output_height"]) == (1024, 1536)
         assert created["total_steps"] == 7
 
         completed = await wait_for_generation(client, created["id"])
@@ -135,7 +135,7 @@ async def test_generation_persists_quality_params_and_png_metadata(
             assert stored["upscale_factor"] == 2
             assert stored["upscaler"] == "RealESRGAN_x4plus.pth"
             assert stored["loras"][0]["name"] == "style.safetensors"
-            assert (stored["output_width"], stored["output_height"]) == (1360, 2048)
+            assert (stored["output_width"], stored["output_height"]) == (1024, 1536)
             assert "Steps: 4" in text["parameters"]
             assert "Sampler: dpmpp_2m_sde" in text["parameters"]
 
@@ -345,4 +345,4 @@ def test_comfy_engine_combines_hires_progress_and_metadata(tmp_path: Path) -> No
     assert meta["loras"] == [
         {"name": "style.safetensors", "strength_model": 0.7, "strength_clip": 0.6}
     ]
-    assert meta["workflow_version"] == "sd15_txt2img@2"
+    assert meta["workflow_version"] == "sd15_txt2img@3"

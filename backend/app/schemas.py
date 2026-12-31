@@ -28,6 +28,8 @@ from app.constants import (
     EMBEDDED_VAE,
     MAX_CFG,
     MAX_CLIP_SKIP,
+    MAX_DIFFUSION_DIMENSION,
+    MAX_DIFFUSION_PIXELS,
     MAX_DIMENSION,
     MAX_HIRES_DENOISE,
     MAX_HIRES_SCALE,
@@ -39,6 +41,7 @@ from app.constants import (
     MAX_PROMPT_LENGTH,
     MAX_SEED,
     MAX_STEPS,
+    MAX_TOTAL_STEPS,
     MIN_CFG,
     MIN_CLIP_SKIP,
     MIN_DIMENSION,
@@ -53,8 +56,13 @@ from app.constants import (
     UPSCALE_FACTORS,
 )
 from app.db_models import Generation, Image
-from app.domain import GenerationStatus
-from app.quality import compute_render_plan, diffusion_exceeds_limit
+from app.domain import GenerationStage, GenerationStatus, stage_label
+from app.quality import (
+    ProfileLimits,
+    compute_render_plan,
+    diffusion_exceeds_limit,
+    format_megapixels,
+)
 from app.styles import STYLE_PRESETS
 
 
@@ -111,7 +119,7 @@ class GenerationRequest(BaseModel):
                     "height": 512,
                     "count": 1,
                     "seed": -1,
-                    "steps": 25,
+                    "steps": 20,
                     "cfg": 7.0,
                     "sampler": "dpmpp_2m",
                     "scheduler": "karras",
@@ -120,7 +128,7 @@ class GenerationRequest(BaseModel):
                     "hires_fix": True,
                     "hires_scale": 1.5,
                     "hires_denoise": 0.45,
-                    "hires_steps": 15,
+                    "hires_steps": 12,
                     "upscale_factor": 0,
                 }
             ]
@@ -358,7 +366,10 @@ class GenerationRequest(BaseModel):
     @classmethod
     def _validate_cfg(cls, value: float) -> float:
         if not math.isfinite(value) or not MIN_CFG <= value <= MAX_CFG:
-            raise ValueError(f"O CFG deve estar entre {MIN_CFG:g} e {MAX_CFG:g}.")
+            raise ValueError(
+                f"O CFG deve estar entre {MIN_CFG:g} e {MAX_CFG:g} "
+                "(valores acima de 12 degradam a imagem)."
+            )
         return round(float(value), 2)
 
     @model_validator(mode="after")
@@ -368,6 +379,12 @@ class GenerationRequest(BaseModel):
             raise ValueError(
                 f"A resolução máxima é de {max_pixels} pixels (por exemplo, 1024 × 1024)."
             )
+        total_steps = self.steps + (self.hires_steps if self.hires_fix else 0)
+        if total_steps > MAX_TOTAL_STEPS:
+            raise ValueError(
+                f"O orçamento total de passos ({total_steps}) excede o máximo permitido "
+                f"de {MAX_TOTAL_STEPS} passos (passos base + passos do Hires)."
+            )
         plan = compute_render_plan(
             self.width,
             self.height,
@@ -376,10 +393,12 @@ class GenerationRequest(BaseModel):
             upscale_factor=self.upscale_factor,
         )
         if diffusion_exceeds_limit(plan):
+            max_mp = format_megapixels(MAX_DIFFUSION_PIXELS)
             raise ValueError(
                 "Com Hires fix esta resolução passaria dos limites de difusão "
-                f"({plan.diffusion_width} × {plan.diffusion_height} px; máximo de 1536 px por "
-                "lado e 1,8 megapixel). Reduza a resolução base, o fator de hires ou use 'Rápida'."
+                f"({plan.diffusion_width} × {plan.diffusion_height} px; máximo de "
+                f"{MAX_DIFFUSION_DIMENSION} px por lado e {max_mp} megapixel). "
+                "Reduza a resolução base, o fator de hires ou use 'Rápida'."
             )
         return self
 
@@ -398,6 +417,18 @@ class LoraOut(BaseModel):
     strength_clip: float
 
 
+def _default_stage_for_status(status: GenerationStatus) -> str:
+    if status == GenerationStatus.QUEUED:
+        return GenerationStage.QUEUED.value
+    if status == GenerationStatus.RUNNING:
+        return GenerationStage.PREPARING.value
+    if status == GenerationStatus.COMPLETED:
+        return GenerationStage.COMPLETED.value
+    if status == GenerationStatus.CANCELLED:
+        return GenerationStage.CANCELLED.value
+    return GenerationStage.FAILED.value
+
+
 def _generation_params(generation: Generation) -> dict[str, Any]:
     params = generation.params if isinstance(generation.params, dict) else {}
     plan = params.get("render_plan") if isinstance(params.get("render_plan"), dict) else {}
@@ -413,6 +444,10 @@ def _generation_params(generation: Generation) -> dict[str, Any]:
             loras.append(LoraOut.model_validate(item))
         except Exception:  # pragma: no cover - dados antigos/corrompidos
             continue
+    stage = params.get("stage")
+    if not isinstance(stage, str) or not stage:
+        stage = _default_stage_for_status(generation.status)
+    metrics = params.get("metrics") if isinstance(params.get("metrics"), dict) else None
     return {
         "style": str(params.get("style", "none")),
         "original_prompt": str(params.get("original_prompt", generation.prompt)),
@@ -428,6 +463,9 @@ def _generation_params(generation: Generation) -> dict[str, Any]:
         "loras": loras,
         "output_width": int(plan.get("output_width", generation.width)),
         "output_height": int(plan.get("output_height", generation.height)),
+        "stage": stage,
+        "stage_label": stage_label(stage),
+        "metrics": metrics,
     }
 
 
@@ -462,6 +500,7 @@ class ImageOut(BaseModel):
     upscale_factor: int
     upscaler: str | None
     loras: list[LoraOut] = Field(default_factory=list)
+    metrics: dict[str, Any] | None = None
     url: str
     thumbnail_url: str
     download_url: str
@@ -501,6 +540,7 @@ class ImageOut(BaseModel):
             upscale_factor=meta["upscale_factor"],
             upscaler=meta["upscaler"],
             loras=meta["loras"],
+            metrics=meta["metrics"],
             url=f"/api/images/{image.id}/file",
             thumbnail_url=(
                 f"/api/images/{image.id}/thumbnail"
@@ -514,6 +554,8 @@ class ImageOut(BaseModel):
 class GenerationOut(BaseModel):
     id: str
     status: GenerationStatus
+    stage: str = GenerationStage.QUEUED.value
+    stage_label: str = "Na fila"
     mode: str
     prompt: str
     original_prompt: str
@@ -546,6 +588,7 @@ class GenerationOut(BaseModel):
     current_image: int
     queue_position: int | None = None
     error: str | None = None
+    metrics: dict[str, Any] | None = None
     created_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None
@@ -561,6 +604,8 @@ class GenerationOut(BaseModel):
         return cls(
             id=generation.id,
             status=generation.status,
+            stage=meta["stage"],
+            stage_label=meta["stage_label"],
             mode=generation.mode,
             prompt=generation.prompt,
             original_prompt=meta["original_prompt"],
@@ -593,6 +638,7 @@ class GenerationOut(BaseModel):
             current_image=generation.current_image,
             queue_position=queue_position,
             error=generation.error,
+            metrics=meta["metrics"],
             created_at=generation.created_at,
             started_at=generation.started_at,
             completed_at=generation.completed_at,
@@ -659,6 +705,8 @@ class ModelListOut(BaseModel):
 
 class EngineStatusOut(BaseModel):
     online: bool
+    busy: bool = False
+    consecutive_failures: int = 0
     url: str
     version: str | None = None
     device_name: str | None = None
@@ -666,6 +714,53 @@ class EngineStatusOut(BaseModel):
     vram_free_mb: int | None = None
     error: str | None = None
     checked_at: datetime
+
+
+class ProfileLimitsOut(BaseModel):
+    profile: str
+    max_steps: int
+    max_hires_steps: int
+    max_total_steps: int
+    max_cfg: float
+    warn_cfg: float
+    warn_total_steps: int
+    max_diffusion_dimension: int
+    max_diffusion_pixels: int
+    max_output_dimension: int
+    max_output_pixels: int
+    max_hires_scale_large_base: float
+    allow_hires_above_1_5_with_upscale: bool
+    max_count_hires: int
+    max_count_upscale: int
+
+    @classmethod
+    def from_limits(cls, limits: ProfileLimits) -> ProfileLimitsOut:
+        return cls(
+            profile=limits.profile,
+            max_steps=limits.max_steps,
+            max_hires_steps=limits.max_hires_steps,
+            max_total_steps=limits.max_total_steps,
+            max_cfg=limits.max_cfg,
+            warn_cfg=limits.warn_cfg,
+            warn_total_steps=limits.warn_total_steps,
+            max_diffusion_dimension=limits.max_diffusion_dimension,
+            max_diffusion_pixels=limits.max_diffusion_pixels,
+            max_output_dimension=limits.max_output_dimension,
+            max_output_pixels=limits.max_output_pixels,
+            max_hires_scale_large_base=limits.max_hires_scale_large_base,
+            allow_hires_above_1_5_with_upscale=limits.allow_hires_above_1_5_with_upscale,
+            max_count_hires=limits.max_count_hires,
+            max_count_upscale=limits.max_count_upscale,
+        )
+
+
+class SystemResourcesOut(BaseModel):
+    profile: str
+    ram_total_mb: int | None = None
+    ram_available_mb: int | None = None
+    swap_total_mb: int | None = None
+    swap_used_mb: int | None = None
+    limits: ProfileLimitsOut
 
 
 class QueueStatsOut(BaseModel):
@@ -679,6 +774,7 @@ class HealthResponse(BaseModel):
     version: str
     engine: EngineStatusOut
     queue: QueueStatsOut
+    system: SystemResourcesOut | None = None
 
 
 class ErrorResponse(BaseModel):

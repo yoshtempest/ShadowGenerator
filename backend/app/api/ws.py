@@ -40,8 +40,10 @@ async def websocket_events(websocket: WebSocket) -> None:
                         "data": {"ts": datetime.now(UTC).isoformat()},
                     }
                 await websocket.send_json(event)
-        except (WebSocketDisconnect, RuntimeError, ConnectionError):
+        except (WebSocketDisconnect, RuntimeError, ConnectionError, OSError):
             pass
+        except Exception as exc:
+            logger.debug("Envio WebSocket encerrado: %s", exc)
 
     async def receiver() -> None:
         try:
@@ -49,8 +51,10 @@ async def websocket_events(websocket: WebSocket) -> None:
                 message = await websocket.receive()
                 if message.get("type") == "websocket.disconnect":
                     break
-        except (WebSocketDisconnect, RuntimeError, ConnectionError):
+        except (WebSocketDisconnect, RuntimeError, ConnectionError, OSError):
             pass
+        except Exception as exc:
+            logger.debug("Recebimento WebSocket encerrado: %s", exc)
 
     send_task = asyncio.create_task(sender(), name="shadow-ws-sender")
     receive_task = asyncio.create_task(receiver(), name="shadow-ws-receiver")
@@ -65,6 +69,8 @@ async def websocket_events(websocket: WebSocket) -> None:
             exception = task.exception() if not task.cancelled() else None
             if exception is not None:
                 logger.debug("Conexão WebSocket encerrada: %s", exception)
+    except asyncio.CancelledError:
+        return
     finally:
         state.events.unsubscribe(queue)
         for task in (send_task, receive_task):

@@ -9,7 +9,8 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_session, get_state
 from app.db_models import Generation
-from app.exceptions import EngineUnavailableError, NotFoundError
+from app.exceptions import EngineUnavailableError, InvalidParameterError, NotFoundError
+from app.quality import validate_profile_constraints
 from app.schemas import GenerationListOut, GenerationOut, GenerationRequest
 from app.state import AppState
 
@@ -20,6 +21,22 @@ router = APIRouter(prefix="/api/generations", tags=["gerações"])
 async def create_generation(
     payload: GenerationRequest, state: AppState = Depends(get_state)
 ) -> GenerationOut:
+    limits = state.queue.active_limits()
+    profile_error = validate_profile_constraints(
+        width=payload.width,
+        height=payload.height,
+        steps=payload.steps,
+        cfg=payload.cfg,
+        count=payload.count,
+        hires_fix=payload.hires_fix,
+        hires_scale=payload.hires_scale,
+        hires_steps=payload.hires_steps,
+        upscale_factor=payload.upscale_factor,
+        limits=limits,
+    )
+    if profile_error is not None:
+        raise InvalidParameterError(profile_error)
+
     engine_status = await state.queue.check_engine_health()
     if not engine_status.online:
         raise EngineUnavailableError(

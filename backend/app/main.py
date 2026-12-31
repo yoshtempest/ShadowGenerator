@@ -18,6 +18,7 @@ from app.exceptions import (
     AssetNotInstalledError,
     ConflictError,
     EngineUnavailableError,
+    InvalidParameterError,
     ModelNotInstalledError,
     NotFoundError,
     ShadowError,
@@ -38,7 +39,14 @@ def _status_for(exc: ShadowError) -> int:
     if isinstance(exc, (ModelNotInstalledError, EngineUnavailableError)):
         return 503
     if isinstance(
-        exc, (UnknownModelError, UnsupportedModelError, UnknownAssetError, AssetNotInstalledError)
+        exc,
+        (
+            InvalidParameterError,
+            UnknownModelError,
+            UnsupportedModelError,
+            UnknownAssetError,
+            AssetNotInstalledError,
+        ),
     ):
         return 422
     return 400
@@ -96,6 +104,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         detail = "; ".join(messages) or "Dados inválidos."
         return JSONResponse(status_code=422, content={"detail": detail})
 
+    app.include_router(routes_system.root_router)
     app.include_router(routes_system.router)
     app.include_router(routes_generations.router)
     app.include_router(routes_images.router)

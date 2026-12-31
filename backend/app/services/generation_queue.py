@@ -1,4 +1,4 @@
-"""Fila de gerações com um worker único (uma GPU) e publicação de eventos."""
+"""Fila de gerações com um worker único (uma GPU), progresso por estágios e histerese."""
 
 from __future__ import annotations
 
@@ -7,16 +7,17 @@ import contextlib
 import logging
 import secrets
 from collections import deque
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import Settings
-from app.constants import MAX_SEED
+from app.constants import DEFAULT_HIRES_STEPS, MAX_SEED
 from app.database import Database
 from app.db_models import Generation, Image, new_uuid, utcnow
-from app.domain import ACTIVE_STATUSES, GenerationStatus
+from app.domain import ACTIVE_STATUSES, GenerationStage, GenerationStatus, stage_label
 from app.engine.base import Engine, EngineHealth, GenerationSpec, LoraConfig
 from app.exceptions import (
     ConflictError,
@@ -25,7 +26,13 @@ from app.exceptions import (
     NotFoundError,
     ShadowError,
 )
-from app.quality import compute_render_plan
+from app.quality import (
+    ProfileLimits,
+    compute_render_plan,
+    estimate_generation_cost,
+    limits_for_profile,
+    should_use_tiled_vae,
+)
 from app.schemas import (
     EngineStatusOut,
     GenerationOut,
@@ -38,8 +45,59 @@ from app.services.events import EventBus
 from app.services.models import ModelCatalog
 from app.services.storage import ImageStorage
 from app.styles import compose_negative_prompt, compose_prompt
+from app.system_info import read_host_memory
 
 logger = logging.getLogger(__name__)
+
+
+def compute_stage_progress(
+    *,
+    stage: str,
+    step_in_image: int,
+    base_steps: int,
+    hires_fix: bool,
+    hires_steps: int,
+    upscale_factor: int,
+) -> float:
+    """Calcula a porcentagem dentro de uma imagem (0..99), reservando 100% para pós-save."""
+    has_upscale = upscale_factor > 0
+    if stage == GenerationStage.QUEUED.value:
+        return 0.0
+    if stage == GenerationStage.PREPARING.value:
+        return 1.0
+    if stage == GenerationStage.SAVING.value:
+        return 99.0
+    if stage == GenerationStage.COMPLETED.value:
+        return 100.0
+
+    if hires_fix and has_upscale:
+        base_end, hires_end, vae_pct, upscale_pct = 50.0, 90.0, 93.0, 97.0
+    elif hires_fix:
+        base_end, hires_end, vae_pct, upscale_pct = 50.0, 90.0, 95.0, 97.0
+    elif has_upscale:
+        base_end, hires_end, vae_pct, upscale_pct = 80.0, 80.0, 88.0, 95.0
+    else:
+        base_end, hires_end, vae_pct, upscale_pct = 90.0, 90.0, 95.0, 97.0
+
+    if stage == GenerationStage.VAE.value:
+        return vae_pct
+    if stage == GenerationStage.UPSCALE.value:
+        return upscale_pct
+    if stage == GenerationStage.HIRES.value and hires_fix:
+        hires_done = max(0, min(hires_steps, step_in_image - base_steps))
+        ratio = hires_done / max(1, hires_steps)
+        return round(base_end + ratio * (hires_end - base_end), 1)
+    # Difusão base (ou fallback)
+    base_done = max(0, min(base_steps, step_in_image))
+    ratio = base_done / max(1, base_steps)
+    return round(2.0 + ratio * (base_end - 2.0), 1)
+
+
+def _with_params(generation: Generation, **updates: Any) -> dict[str, Any]:
+    current = dict(generation.params) if isinstance(generation.params, dict) else {}
+    current.update(updates)
+    generation.params = current
+    return current
 
 
 class GenerationQueue:
@@ -70,6 +128,10 @@ class GenerationQueue:
         self._current_job_id: str | None = None
         self._stopping = False
         self._engine_status: EngineStatusOut | None = None
+        self._health_lock = asyncio.Lock()
+        self._consecutive_health_failures = 0
+        self._job_started_monotonic: float | None = None
+        self._last_vram_total_mb: int | None = None
 
     # ------------------------------------------------------------------ ciclo de vida
     async def start(self) -> None:
@@ -105,7 +167,9 @@ class GenerationQueue:
             running = (
                 (
                     await session.execute(
-                        select(Generation).where(Generation.status == GenerationStatus.RUNNING)
+                        select(Generation)
+                        .options(selectinload(Generation.images))
+                        .where(Generation.status == GenerationStatus.RUNNING)
                     )
                 )
                 .scalars()
@@ -116,6 +180,11 @@ class GenerationQueue:
                 generation.status = GenerationStatus.FAILED
                 generation.error = "A geração foi interrompida porque o servidor foi reiniciado."
                 generation.completed_at = now
+                if generation.progress >= 100.0 and not generation.images:
+                    generation.progress = 0.0
+                elif generation.progress >= 100.0:
+                    generation.progress = 99.0
+                _with_params(generation, stage=GenerationStage.FAILED.value)
             queued_ids = (
                 (
                     await session.execute(
@@ -140,6 +209,10 @@ class GenerationQueue:
             queued=len(self._pending), running=1 if self._current_job_id is not None else 0
         )
 
+    def active_limits(self) -> ProfileLimits:
+        profile = self.settings.active_memory_profile(vram_total_mb=self._last_vram_total_mb)
+        return limits_for_profile(profile)
+
     def position_of(self, job_id: str) -> int | None:
         try:
             return self._pending.index(job_id) + 1
@@ -147,28 +220,93 @@ class GenerationQueue:
             return None
 
     async def check_engine_health(self) -> EngineStatusOut:
-        health: EngineHealth = await self.engine.health()
-        status = EngineStatusOut(
-            online=health.online,
-            url=health.url,
-            version=health.version,
-            device_name=health.device_name,
-            vram_total_mb=health.vram_total_mb,
-            vram_free_mb=health.vram_free_mb,
-            error=health.error,
-            checked_at=health.checked_at,
-        )
-        previous = self._engine_status
-        self._engine_status = status
-        if (
-            previous is None
-            or previous.online != status.online
-            or previous.version != status.version
-            or previous.device_name != status.device_name
-            or previous.vram_total_mb != status.vram_total_mb
-        ):
-            self.events.publish("engine.status", {"engine": status.model_dump(mode="json")})
-        return status
+        """Verifica saúde do motor com single-flight lock, histerese e estado ocupado."""
+        async with self._health_lock:
+            health: EngineHealth = await self.engine.health()
+            previous = self._engine_status
+            is_busy = self._current_job_id is not None
+            loop = asyncio.get_running_loop()
+
+            if health.online:
+                self._consecutive_health_failures = 0
+                if health.vram_total_mb is not None:
+                    self._last_vram_total_mb = health.vram_total_mb
+                status = EngineStatusOut(
+                    online=True,
+                    busy=is_busy,
+                    consecutive_failures=0,
+                    url=health.url,
+                    version=health.version,
+                    device_name=health.device_name,
+                    vram_total_mb=health.vram_total_mb,
+                    vram_free_mb=health.vram_free_mb,
+                    error=None,
+                    checked_at=health.checked_at,
+                )
+            else:
+                self._consecutive_health_failures += 1
+                was_online = previous is not None and previous.online
+                within_grace = (
+                    is_busy
+                    and self._job_started_monotonic is not None
+                    and (loop.time() - self._job_started_monotonic)
+                    < self.settings.engine_busy_grace_seconds
+                )
+                below_threshold = self._consecutive_health_failures < max(
+                    1, self.settings.engine_offline_threshold
+                )
+                if was_online and (below_threshold or within_grace):
+                    logger.debug(
+                        "Health check do ComfyUI falhou (%d/%d) durante carga; "
+                        "mantendo online/ocupado.",
+                        self._consecutive_health_failures,
+                        self.settings.engine_offline_threshold,
+                    )
+                    status = EngineStatusOut(
+                        online=True,
+                        busy=True if is_busy else previous.busy,
+                        consecutive_failures=self._consecutive_health_failures,
+                        url=previous.url,
+                        version=previous.version,
+                        device_name=previous.device_name,
+                        vram_total_mb=previous.vram_total_mb,
+                        vram_free_mb=previous.vram_free_mb,
+                        error=None,
+                        checked_at=health.checked_at,
+                    )
+                else:
+                    status = EngineStatusOut(
+                        online=False,
+                        busy=False,
+                        consecutive_failures=self._consecutive_health_failures,
+                        url=health.url,
+                        version=health.version,
+                        device_name=health.device_name,
+                        vram_total_mb=health.vram_total_mb,
+                        vram_free_mb=health.vram_free_mb,
+                        error=health.error,
+                        checked_at=health.checked_at,
+                    )
+
+            self._engine_status = status
+            if (
+                previous is None
+                or previous.online != status.online
+                or previous.busy != status.busy
+                or previous.version != status.version
+                or previous.device_name != status.device_name
+                or previous.vram_total_mb != status.vram_total_mb
+            ):
+                self.events.publish("engine.status", {"engine": status.model_dump(mode="json")})
+            return status
+
+    def _set_engine_busy(self, busy: bool) -> None:
+        current = self._engine_status
+        if current is None or not current.online or current.busy == busy:
+            return
+        updated = current.model_copy(update={"busy": busy})
+        self._engine_status = updated
+        self.events.publish("engine.status", {"engine": updated.model_dump(mode="json")})
 
     # ------------------------------------------------------------------ comandos
     async def enqueue(self, request: GenerationRequest, model: ModelInfoOut) -> GenerationOut:
@@ -183,12 +321,26 @@ class GenerationQueue:
         )
         self.catalog.validate_loras([lora.name for lora in request.loras])
         loras = [lora.model_dump() for lora in request.loras]
+        limits = self.active_limits()
         plan = compute_render_plan(
             request.width,
             request.height,
             hires_fix=request.hires_fix,
             hires_scale=request.hires_scale,
             upscale_factor=request.upscale_factor,
+            limits=limits,
+        )
+        estimate = estimate_generation_cost(
+            width=request.width,
+            height=request.height,
+            steps=request.steps,
+            count=request.count,
+            sampler=request.sampler,
+            hires_fix=request.hires_fix,
+            hires_scale=request.hires_scale,
+            hires_steps=request.hires_steps,
+            upscale_factor=request.upscale_factor,
+            limits=limits,
         )
         per_image_steps = request.steps + (request.hires_steps if request.hires_fix else 0)
         params = {
@@ -204,6 +356,8 @@ class GenerationQueue:
             "upscale_factor": request.upscale_factor,
             "upscaler": upscaler,
             "loras": loras,
+            "stage": GenerationStage.QUEUED.value,
+            "memory_profile": limits.profile,
             "render_plan": {
                 "base_width": plan.base_width,
                 "base_height": plan.base_height,
@@ -211,6 +365,13 @@ class GenerationQueue:
                 "diffusion_height": plan.diffusion_height,
                 "output_width": plan.output_width,
                 "output_height": plan.output_height,
+                "max_output_dimension": limits.max_output_dimension,
+                "max_output_pixels": limits.max_output_pixels,
+            },
+            "metrics": {
+                "estimated_seconds": estimate.estimated_seconds,
+                "memory_profile": limits.profile,
+                "stage_durations_s": {},
             },
         }
         async with self.db.session() as session:
@@ -257,8 +418,10 @@ class GenerationQueue:
                 with contextlib.suppress(ValueError):
                     self._pending.remove(generation_id)
                 generation.status = GenerationStatus.CANCELLED
+                generation.progress = 0.0
                 generation.completed_at = utcnow()
                 generation.error = None
+                _with_params(generation, stage=GenerationStage.CANCELLED.value)
                 await session.commit()
                 out = GenerationOut.from_db(generation, queue_position=None)
                 publish_updated = True
@@ -368,10 +531,14 @@ class GenerationQueue:
                 await self._process(job_id)
             except asyncio.CancelledError:
                 self._current_job_id = None
+                self._job_started_monotonic = None
+                self._set_engine_busy(False)
                 raise
             except Exception:
                 logger.exception("Erro inesperado no worker ao processar %s", job_id)
                 self._current_job_id = None
+                self._job_started_monotonic = None
+                self._set_engine_busy(False)
                 self._publish_queue()
 
     async def _next_job(self) -> str | None:
@@ -388,6 +555,10 @@ class GenerationQueue:
     async def _process(self, job_id: str) -> None:
         cancel_event = asyncio.Event()
         self._cancel_events[job_id] = cancel_event
+        loop = asyncio.get_running_loop()
+        self._job_started_monotonic = loop.time()
+        self._set_engine_busy(True)
+        heavy_job = False
         try:
             async with self.db.session() as session:
                 generation = await session.get(
@@ -395,9 +566,68 @@ class GenerationQueue:
                 )
                 if generation is None or generation.status != GenerationStatus.QUEUED:
                     return
+
+                stage_durations: dict[str, float] = {}
+                stage_started_at = loop.time()
+                current_stage = GenerationStage.PREPARING.value
+                job_started_at = stage_started_at
+                start_mem = read_host_memory()
+                min_ram_available_mb = start_mem.ram_available_mb
+                max_swap_used_mb = start_mem.swap_used_mb
+                tiled_vae_used = False
+
+                def record_stage_time(next_stage: str) -> None:
+                    nonlocal current_stage, stage_started_at
+                    now_t = loop.time()
+                    elapsed_stage = max(0.0, now_t - stage_started_at)
+                    if current_stage:
+                        stage_durations[current_stage] = round(
+                            stage_durations.get(current_stage, 0.0) + elapsed_stage, 2
+                        )
+                    current_stage = next_stage
+                    stage_started_at = now_t
+
+                def snapshot_memory() -> None:
+                    nonlocal min_ram_available_mb, max_swap_used_mb
+                    mem = read_host_memory()
+                    if mem.ram_available_mb is not None and (
+                        min_ram_available_mb is None
+                        or mem.ram_available_mb < min_ram_available_mb
+                    ):
+                        min_ram_available_mb = mem.ram_available_mb
+                    if mem.swap_used_mb is not None and (
+                        max_swap_used_mb is None or mem.swap_used_mb > max_swap_used_mb
+                    ):
+                        max_swap_used_mb = mem.swap_used_mb
+
+                def build_metrics(
+                    *, reason: str | None = None, existing: dict[str, Any] | None = None
+                ) -> dict[str, Any]:
+                    snapshot_memory()
+                    base_metrics = dict(existing) if isinstance(existing, dict) else {}
+                    base_metrics.update(
+                        {
+                            "total_duration_s": round(max(0.0, loop.time() - job_started_at), 2),
+                            "stage_durations_s": dict(stage_durations),
+                            "tiled_vae": tiled_vae_used,
+                            "min_ram_available_mb": min_ram_available_mb,
+                            "max_swap_used_mb": max_swap_used_mb,
+                            "swap_active": bool(
+                                max_swap_used_mb is not None
+                                and start_mem.swap_used_mb is not None
+                                and max_swap_used_mb > start_mem.swap_used_mb + 32
+                            ),
+                        }
+                    )
+                    if reason:
+                        base_metrics["reason"] = reason
+                    return base_metrics
+
                 try:
                     params = generation.params if isinstance(generation.params, dict) else {}
-                    loras_raw = params.get("loras") if isinstance(params.get("loras"), list) else []
+                    loras_raw = (
+                        params.get("loras") if isinstance(params.get("loras"), list) else []
+                    )
                     lora_specs = tuple(
                         LoraConfig(
                             name=str(item.get("name", "")),
@@ -410,29 +640,33 @@ class GenerationQueue:
                     hires_fix = bool(params.get("hires_fix", False))
                     hires_scale = float(params.get("hires_scale", 1.5))
                     hires_denoise = float(params.get("hires_denoise", 0.45))
-                    hires_steps = int(params.get("hires_steps", 15))
+                    hires_steps = int(params.get("hires_steps", DEFAULT_HIRES_STEPS))
                     clip_skip = int(params.get("clip_skip", 1))
                     vae = str(params.get("vae", "embedded"))
                     upscale_factor = int(params.get("upscale_factor", 0))
                     upscaler_raw = params.get("upscaler")
                     upscaler = str(upscaler_raw) if upscaler_raw else None
+                    heavy_job = hires_fix or upscale_factor > 0
+                    limits = self.active_limits()
                     plan = compute_render_plan(
                         generation.width,
                         generation.height,
                         hires_fix=hires_fix,
                         hires_scale=hires_scale,
                         upscale_factor=upscale_factor,
+                        limits=limits,
                     )
                     per_image_steps = generation.steps + (hires_steps if hires_fix else 0)
                     total_steps = per_image_steps * generation.count
 
                     generation.status = GenerationStatus.RUNNING
                     generation.started_at = utcnow()
-                    generation.progress = 0.0
+                    generation.progress = 1.0
                     generation.current_step = 0
                     generation.current_image = 0
                     generation.total_steps = total_steps
                     generation.error = None
+                    _with_params(generation, stage=GenerationStage.PREPARING.value)
                     await session.commit()
                     await self._publish_generation(session, generation)
 
@@ -445,12 +679,21 @@ class GenerationQueue:
                         raise ShadowError(model.reason or "Esta família de modelo não é suportada.")
 
                     base_seed = (
-                        generation.seed if generation.seed >= 0 else secrets.randbelow(MAX_SEED + 1)
+                        generation.seed
+                        if generation.seed >= 0
+                        else secrets.randbelow(MAX_SEED + 1)
                     )
                     for position in range(generation.count):
                         if cancel_event.is_set():
                             raise GenerationCancelledError("Geração cancelada pelo usuário.")
                         actual_seed = (base_seed + position) % (MAX_SEED + 1)
+                        host_mem = read_host_memory()
+                        use_tiled = should_use_tiled_vae(
+                            plan.diffusion_width,
+                            plan.diffusion_height,
+                            ram_available_mb=host_mem.ram_available_mb,
+                        )
+                        tiled_vae_used = tiled_vae_used or use_tiled
                         spec = GenerationSpec(
                             generation_id=generation.id,
                             image_index=position,
@@ -475,41 +718,122 @@ class GenerationQueue:
                             hires_steps=hires_steps,
                             upscale_factor=upscale_factor,
                             upscaler=upscaler,
+                            tiled_vae=use_tiled,
+                            max_output_dimension=limits.max_output_dimension,
+                            max_output_pixels=limits.max_output_pixels,
                         )
 
-                        async def on_progress(
-                            step: int, max_steps: int, current_position: int = position
+                        image_state = {
+                            "stage": GenerationStage.PREPARING.value,
+                            "step": 0,
+                        }
+
+                        async def publish_progress_and_stage(
+                            next_stage: str,
+                            step_in_image: int,
+                            current_position: int = position,
+                            emit_stage_event: bool = False,
                         ) -> None:
-                            fraction = (
-                                max(0.0, min(1.0, step / max_steps)) if max_steps > 0 else 0.0
+                            per_image_pct = compute_stage_progress(
+                                stage=next_stage,
+                                step_in_image=step_in_image,
+                                base_steps=generation.steps,
+                                hires_fix=hires_fix,
+                                hires_steps=hires_steps,
+                                upscale_factor=upscale_factor,
                             )
-                            generation.progress = round(
-                                ((current_position + fraction) / generation.count) * 100.0, 1
+                            overall = (
+                                (current_position + (per_image_pct / 100.0)) / generation.count
+                            ) * 100.0
+                            # Nunca publica 100% antes de salvar a imagem final.
+                            capped_progress = min(
+                                99.0, max(generation.progress, round(overall, 1))
                             )
+                            generation.progress = capped_progress
                             generation.current_image = current_position
                             generation.total_steps = total_steps
-                            generation.current_step = min(
-                                total_steps,
-                                round((current_position + fraction) * per_image_steps),
+                            step_total = current_position * per_image_steps + min(
+                                step_in_image, per_image_steps
                             )
+                            generation.current_step = min(total_steps, step_total)
+                            _with_params(generation, stage=next_stage)
                             await session.commit()
-                            self.events.publish(
-                                "generation.progress",
-                                {
-                                    "id": generation.id,
-                                    "status": generation.status.value,
-                                    "progress": generation.progress,
-                                    "current_step": generation.current_step,
-                                    "current_image": generation.current_image,
-                                    "total_steps": generation.total_steps,
-                                },
+                            payload = {
+                                "id": generation.id,
+                                "status": generation.status.value,
+                                "stage": next_stage,
+                                "stage_label": stage_label(next_stage),
+                                "progress": generation.progress,
+                                "current_step": generation.current_step,
+                                "current_image": generation.current_image,
+                                "total_steps": generation.total_steps,
+                            }
+                            self.events.publish("generation.progress", payload)
+                            if emit_stage_event:
+                                self.events.publish("generation.stage", payload)
+
+                        async def on_stage(
+                            next_stage: str,
+                            _detail: str | None = None,
+                            current_position: int = position,
+                            state: dict[str, Any] = image_state,
+                        ) -> None:
+                            if next_stage == state["stage"]:
+                                return
+                            record_stage_time(next_stage)
+                            snapshot_memory()
+                            state["stage"] = next_stage
+                            await publish_progress_and_stage(
+                                next_stage,
+                                int(state["step"]),
+                                current_position=current_position,
+                                emit_stage_event=True,
+                            )
+
+                        async def on_progress(
+                            step: int,
+                            max_steps: int,
+                            current_position: int = position,
+                            state: dict[str, Any] = image_state,
+                        ) -> None:
+                            scaled = (
+                                round((max(0, min(step, max_steps)) / max_steps) * per_image_steps)
+                                if max_steps > 0
+                                else 0
+                            )
+                            state["step"] = max(int(state["step"]), scaled)
+                            current_img_stage = str(state["stage"])
+                            inferred = current_img_stage
+                            if current_img_stage in (
+                                GenerationStage.PREPARING.value,
+                                GenerationStage.BASE.value,
+                                GenerationStage.HIRES.value,
+                            ):
+                                if hires_fix and int(state["step"]) > generation.steps:
+                                    inferred = GenerationStage.HIRES.value
+                                elif int(state["step"]) > 0:
+                                    inferred = GenerationStage.BASE.value
+                            stage_changed = inferred != current_img_stage
+                            if stage_changed:
+                                record_stage_time(inferred)
+                                state["stage"] = inferred
+                            await publish_progress_and_stage(
+                                str(state["stage"]),
+                                int(state["step"]),
+                                current_position=current_position,
+                                emit_stage_event=stage_changed,
                             )
 
                         result = await self.engine.generate(
-                            spec, on_progress=on_progress, cancel_event=cancel_event
+                            spec,
+                            on_progress=on_progress,
+                            on_stage=on_stage,
+                            cancel_event=cancel_event,
                         )
                         if cancel_event.is_set():
                             raise GenerationCancelledError("Geração cancelada pelo usuário.")
+
+                        await on_stage(GenerationStage.SAVING.value, None)
 
                         image_id = new_uuid()
                         png_meta = {
@@ -532,6 +856,7 @@ class GenerationQueue:
                             "style": params.get("style", "none"),
                             "clip_skip": clip_skip,
                             "vae": vae,
+                            "tiled_vae": bool(result.meta.get("tiled_vae", use_tiled)),
                             "hires_fix": hires_fix,
                             "hires_scale": hires_scale,
                             "hires_denoise": hires_denoise,
@@ -551,9 +876,18 @@ class GenerationQueue:
                         stored = await asyncio.to_thread(
                             self.storage.save, image_id, result.data, png_meta
                         )
+                        if cancel_event.is_set():
+                            await asyncio.to_thread(
+                                self.storage.delete_files,
+                                stored.filename,
+                                stored.thumbnail_filename,
+                            )
+                            raise GenerationCancelledError("Geração cancelada pelo usuário.")
+
                         image_meta = {
                             **result.meta,
                             "vae": vae,
+                            "tiled_vae": bool(result.meta.get("tiled_vae", use_tiled)),
                             "clip_skip": clip_skip,
                             "hires_fix": hires_fix,
                             "upscale_factor": upscale_factor,
@@ -575,7 +909,12 @@ class GenerationQueue:
                         generation.current_image = position + 1
                         generation.current_step = (position + 1) * per_image_steps
                         generation.total_steps = total_steps
-                        generation.progress = round(((position + 1) / generation.count) * 100.0, 1)
+                        is_last_image = position + 1 == generation.count
+                        generation.progress = (
+                            99.0
+                            if is_last_image
+                            else min(99.0, round(((position + 1) / generation.count) * 100.0, 1))
+                        )
                         await session.commit()
                         image_out = ImageOut.from_db(image, generation)
                         await self._publish_generation(session, generation)
@@ -583,6 +922,7 @@ class GenerationQueue:
                             "image.created", {"image": image_out.model_dump(mode="json")}
                         )
 
+                    record_stage_time(GenerationStage.COMPLETED.value)
                     generation.status = GenerationStatus.COMPLETED
                     generation.progress = 100.0
                     generation.current_image = generation.count
@@ -590,9 +930,19 @@ class GenerationQueue:
                     generation.total_steps = total_steps
                     generation.completed_at = utcnow()
                     generation.error = None
+                    _with_params(
+                        generation,
+                        stage=GenerationStage.COMPLETED.value,
+                        metrics=build_metrics(
+                            existing=generation.params.get("metrics")
+                            if isinstance(generation.params, dict)
+                            else None
+                        ),
+                    )
                     await session.commit()
                     await self._publish_generation(session, generation)
                 except GenerationCancelledError:
+                    record_stage_time(GenerationStage.CANCELLED.value)
                     await session.rollback()
                     fresh = await session.get(
                         Generation,
@@ -604,12 +954,25 @@ class GenerationQueue:
                         fresh.status = GenerationStatus.CANCELLED
                         fresh.completed_at = utcnow()
                         fresh.error = None
+                        # Nunca deixar 100% em job cancelado.
+                        fresh.progress = 0.0 if not fresh.images else min(fresh.progress, 99.0)
+                        _with_params(
+                            fresh,
+                            stage=GenerationStage.CANCELLED.value,
+                            metrics=build_metrics(
+                                reason="cancelled_by_user",
+                                existing=fresh.params.get("metrics")
+                                if isinstance(fresh.params, dict)
+                                else None,
+                            ),
+                        )
                         await session.commit()
                         await self._publish_generation(session, fresh)
                 except asyncio.CancelledError:
                     await self._mark_failed_after_shutdown(session, job_id)
                     raise
                 except Exception as exc:
+                    record_stage_time(GenerationStage.FAILED.value)
                     if isinstance(exc, EngineError) and not isinstance(
                         exc, GenerationCancelledError
                     ):
@@ -624,15 +987,37 @@ class GenerationQueue:
                         populate_existing=True,
                     )
                     if fresh is not None:
+                        friendly = self._friendly_error(exc)
                         fresh.status = GenerationStatus.FAILED
-                        fresh.error = self._friendly_error(exc)
+                        fresh.error = friendly
                         fresh.completed_at = utcnow()
+                        if fresh.progress >= 100.0:
+                            fresh.progress = 99.0 if fresh.images else 0.0
+                        _with_params(
+                            fresh,
+                            stage=GenerationStage.FAILED.value,
+                            metrics=build_metrics(
+                                reason=friendly,
+                                existing=fresh.params.get("metrics")
+                                if isinstance(fresh.params, dict)
+                                else None,
+                            ),
+                        )
                         await session.commit()
                         await self._publish_generation(session, fresh)
         finally:
             self._cancel_events.pop(job_id, None)
             self._current_job_id = None
+            self._job_started_monotonic = None
+            self._set_engine_busy(False)
             self._publish_queue()
+            if (
+                heavy_job
+                and self.settings.free_memory_after_heavy_job
+                and self.active_limits().profile == "low"
+            ):
+                with contextlib.suppress(Exception):
+                    await self.engine.free_memory()
 
     async def _mark_failed_after_shutdown(self, session: AsyncSession, job_id: str) -> None:
         try:
@@ -647,6 +1032,9 @@ class GenerationQueue:
                 fresh.status = GenerationStatus.FAILED
                 fresh.error = "A geração foi interrompida porque o servidor foi encerrado."
                 fresh.completed_at = utcnow()
+                if fresh.progress >= 100.0:
+                    fresh.progress = 99.0 if fresh.images else 0.0
+                _with_params(fresh, stage=GenerationStage.FAILED.value)
                 await session.commit()
                 await self._publish_generation(session, fresh)
         except Exception:
@@ -693,4 +1081,9 @@ class GenerationQueue:
                 raise
             except Exception:
                 logger.exception("Falha ao monitorar o ComfyUI")
-            await asyncio.sleep(self.settings.engine_monitor_interval_seconds)
+            interval = (
+                self.settings.engine_monitor_busy_interval_seconds
+                if self._current_job_id is not None
+                else self.settings.engine_monitor_interval_seconds
+            )
+            await asyncio.sleep(interval)

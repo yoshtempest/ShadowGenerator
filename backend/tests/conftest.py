@@ -83,10 +83,15 @@ class FakeEngine(Engine):
         spec: GenerationSpec,
         *,
         on_progress: Any = None,
+        on_stage: Any = None,
         cancel_event: asyncio.Event | None = None,
     ) -> ImageResult:
         self.calls.append(spec)
         self.started_event.set()
+        if on_stage is not None:
+            res = on_stage("base", None)
+            if asyncio.iscoroutine(res):
+                await res
         if on_progress is not None:
             result = on_progress(1, spec.steps)
             if asyncio.iscoroutine(result):
@@ -116,6 +121,10 @@ class FakeEngine(Engine):
                 await asyncio.sleep(self.delay)
         if cancel_event is not None and cancel_event.is_set():
             raise GenerationCancelledError("Geração cancelada pelo usuário.")
+        if on_stage is not None:
+            res = on_stage("vae", None)
+            if asyncio.iscoroutine(res):
+                await res
         if self.fail_with:
             raise EngineGenerationError(self.fail_with)
         data = make_png_bytes(spec.width, spec.height, color=(spec.seed % 256, 90, 170))
@@ -144,9 +153,14 @@ def settings(tmp_path: Path, models_dir: Path) -> Settings:
         models_dir=models_dir,
         comfyui_url="http://127.0.0.1:65530",
         default_model=None,
+        memory_profile="low",
         engine_monitor_interval_seconds=0.2,
+        engine_monitor_busy_interval_seconds=0.2,
         engine_poll_interval_seconds=0.02,
+        engine_offline_threshold=3,
+        engine_busy_grace_seconds=0.5,
         generation_timeout_seconds=5.0,
+        generation_stall_timeout_seconds=4.0,
         static_dir=tmp_path / "dist",
     )
 

@@ -206,7 +206,7 @@ def test_catalog_assets_absent_fallbacks(tmp_path: Path) -> None:
 
 
 def test_workflow_quality_nodes_and_version() -> None:
-    assert WORKFLOW_VERSION == "sd15_txt2img@2"
+    assert WORKFLOW_VERSION == "sd15_txt2img@3"
     spec = make_spec(
         vae="vae-ft-mse-840000-ema-pruned.safetensors",
         clip_skip=2,
@@ -261,9 +261,15 @@ def test_workflow_quality_nodes_and_version() -> None:
     assert hires_sampler["denoise"] == 0.45
     assert hires_sampler["model"] == [second_lora, 0]
 
+    # 768x1152 (> 0,8 MP) ativa automaticamente VAEDecodeTiled para evitar picos de RAM/VRAM.
+    assert graph[NODE_DECODE]["class_type"] == "VAEDecodeTiled"
     assert graph[NODE_DECODE]["inputs"] == {
         "samples": [NODE_HIRES_SAMPLER, 0],
         "vae": [NODE_VAE, 0],
+        "tile_size": 512,
+        "overlap": 64,
+        "temporal_size": 64,
+        "temporal_overlap": 8,
     }
     assert graph[NODE_UPSCALE_MODEL]["inputs"] == {"model_name": "RealESRGAN_x4plus.pth"}
     assert graph[NODE_UPSCALE_IMAGE]["inputs"] == {
