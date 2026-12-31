@@ -47,7 +47,9 @@ async def test_models_lists_supported_and_default(settings: Settings) -> None:
         assert supported["supported"] is True
         assert supported["is_default"] is True
         assert supported["family"] == "sd15"
-        assert supported["display_name"] == "v1 5 pruned emaonly"
+        assert supported["display_name"] == "Stable Diffusion 1.5 (base)"
+        assert supported["recommended"] is False
+        assert supported["license"] == "CreativeML OpenRAIL-M"
         unsupported = by_name["sdxl_model.safetensors"]
         assert unsupported["supported"] is False
         assert unsupported["family"] == "sdxl"

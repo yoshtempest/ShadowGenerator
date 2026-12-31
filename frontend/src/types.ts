@@ -2,6 +2,12 @@
 
 export type GenerationStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
+export interface LoraOut {
+  name: string;
+  strength_model: number;
+  strength_clip: number;
+}
+
 export interface ImageOut {
   id: string;
   generation_id: string;
@@ -9,16 +15,30 @@ export interface ImageOut {
   seed: number;
   width: number;
   height: number;
+  base_width: number;
+  base_height: number;
   file_size: number;
   created_at: string;
   prompt: string;
+  original_prompt: string;
   negative_prompt: string;
+  original_negative_prompt: string;
   model: string;
   mode: string;
   steps: number;
   cfg: number;
   sampler: string;
   scheduler: string;
+  style: string;
+  clip_skip: number;
+  vae: string;
+  hires_fix: boolean;
+  hires_scale: number;
+  hires_denoise: number;
+  hires_steps: number;
+  upscale_factor: number;
+  upscaler: string | null;
+  loras: LoraOut[];
   url: string;
   thumbnail_url: string;
   download_url: string;
@@ -29,16 +49,30 @@ export interface GenerationOut {
   status: GenerationStatus;
   mode: string;
   prompt: string;
+  original_prompt: string;
   negative_prompt: string;
+  original_negative_prompt: string;
   model: string;
   width: number;
   height: number;
+  output_width: number;
+  output_height: number;
   count: number;
   seed: number;
   steps: number;
   cfg: number;
   sampler: string;
   scheduler: string;
+  style: string;
+  clip_skip: number;
+  vae: string;
+  hires_fix: boolean;
+  hires_scale: number;
+  hires_denoise: number;
+  hires_steps: number;
+  upscale_factor: number;
+  upscaler: string | null;
+  loras: LoraOut[];
   progress: number;
   current_step: number;
   total_steps: number;
@@ -59,6 +93,26 @@ export interface ModelInfo {
   reason: string | null;
   size_bytes: number;
   is_default: boolean;
+  description?: string | null;
+  license?: string | null;
+  recommended?: boolean;
+}
+
+export interface AssetInfo {
+  name: string;
+  display_name: string;
+  size_bytes: number;
+  recommended: boolean;
+  description: string | null;
+  license: string | null;
+}
+
+export interface StylePresetInfo {
+  id: string;
+  label: string;
+  description: string;
+  suffix: string;
+  negative_extra: string;
 }
 
 export interface ModelListOut {
@@ -66,6 +120,12 @@ export interface ModelListOut {
   default_model: string | null;
   models_dir: string;
   supported_families: string[];
+  vaes: AssetInfo[];
+  upscalers: AssetInfo[];
+  loras: AssetInfo[];
+  default_vae: string | null;
+  default_upscaler: string | null;
+  styles: StylePresetInfo[];
 }
 
 export interface EngineStatus {
@@ -117,6 +177,18 @@ export interface GenerationRequest {
   steps: number;
   cfg: number;
   mode: 'txt2img';
+  sampler?: string;
+  scheduler?: string;
+  clip_skip?: number;
+  style?: string;
+  vae?: string;
+  hires_fix?: boolean;
+  hires_scale?: number;
+  hires_denoise?: number;
+  hires_steps?: number;
+  upscale_factor?: number;
+  upscaler?: string;
+  loras?: LoraOut[];
 }
 
 export interface ProgressEventData {

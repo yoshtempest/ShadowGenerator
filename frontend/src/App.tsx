@@ -158,6 +158,28 @@ export default function App() {
             state.models.find((model) => model.supported)?.name ??
             current.model;
         }
+        // Se um VAE/upscaler/LoRA usado na imagem não estiver mais instalado,
+        // volta para a opção automática (ou remove o LoRA) em vez de bloquear o envio.
+        if (
+          next.vae !== 'auto' &&
+          next.vae !== 'embedded' &&
+          !state.vaes.some((asset) => asset.name === next.vae)
+        ) {
+          next.vae = 'auto';
+        }
+        if (
+          next.upscaleFactor > 0 &&
+          next.upscaler &&
+          !state.upscalers.some((asset) => asset.name === next.upscaler)
+        ) {
+          next.upscaler = '';
+          if (state.upscalers.length === 0) next.upscaleFactor = 0;
+        }
+        if (next.loras.length > 0) {
+          next.loras = next.loras.filter((lora) =>
+            state.loras.some((asset) => asset.name === lora.name),
+          );
+        }
         return next;
       });
       notify(
@@ -167,7 +189,16 @@ export default function App() {
       );
       scrollToComposer(false);
     },
-    [notify, openLightbox, scrollToComposer, state.defaultModel, state.models],
+    [
+      notify,
+      openLightbox,
+      scrollToComposer,
+      state.defaultModel,
+      state.loras,
+      state.models,
+      state.upscalers,
+      state.vaes,
+    ],
   );
 
   const requestDeleteImage = useCallback((image: ImageOut) => {
@@ -321,6 +352,11 @@ export default function App() {
               modelsLoaded={state.modelsLoaded}
               modelsError={loadErrors.models}
               modelsDir={state.modelsDir}
+              vaes={state.vaes}
+              upscalers={state.upscalers}
+              loras={state.loras}
+              defaultVae={state.defaultVae}
+              defaultUpscaler={state.defaultUpscaler}
               engineOnline={engineOnline}
               serverOnline={serverOnline}
               activeJob={state.activeJob}

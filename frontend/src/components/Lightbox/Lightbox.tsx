@@ -2,13 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ImageOut } from '../../types';
 import { lockBodyScroll } from '../../lib/scrollLock';
-import {
-  formatBytes,
-  formatCfgValue,
-  formatDateTime,
-  samplerLabel,
-  truncate,
-} from '../../lib/format';
+import { truncate } from '../../lib/format';
+import { imageMetaItems } from '../../lib/metadata';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -118,16 +113,7 @@ function LightboxContent({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [goNext, goPrev, onClose]);
 
-  const meta: Array<{ label: string; value: string; title?: string }> = [
-    { label: 'Modelo', value: image.model, title: image.model },
-    { label: 'Resolução', value: `${image.width} × ${image.height}` },
-    { label: 'Seed', value: `#${image.seed}` },
-    { label: 'Passos', value: String(image.steps) },
-    { label: 'CFG', value: formatCfgValue(image.cfg) },
-    { label: 'Amostrador', value: samplerLabel(image.sampler, image.scheduler) },
-    { label: 'Criada em', value: formatDateTime(image.created_at) },
-    { label: 'Arquivo', value: formatBytes(image.file_size) },
-  ];
+  const meta = imageMetaItems(image);
 
   return (
     <div

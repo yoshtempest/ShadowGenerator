@@ -9,33 +9,88 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.constants import (
+    AUTO_VAE,
     DEFAULT_CFG,
+    DEFAULT_CLIP_SKIP,
     DEFAULT_COUNT,
     DEFAULT_HEIGHT,
+    DEFAULT_HIRES_DENOISE,
+    DEFAULT_HIRES_FIX,
+    DEFAULT_HIRES_SCALE,
+    DEFAULT_HIRES_STEPS,
+    DEFAULT_LORA_STRENGTH,
+    DEFAULT_SAMPLER,
+    DEFAULT_SCHEDULER,
     DEFAULT_STEPS,
+    DEFAULT_UPSCALE_FACTOR,
     DEFAULT_WIDTH,
     DIMENSION_STEP,
+    EMBEDDED_VAE,
     MAX_CFG,
+    MAX_CLIP_SKIP,
     MAX_DIMENSION,
+    MAX_HIRES_DENOISE,
+    MAX_HIRES_SCALE,
     MAX_IMAGES_PER_JOB,
+    MAX_LORA_STRENGTH,
+    MAX_LORAS_PER_JOB,
     MAX_NEGATIVE_PROMPT_LENGTH,
     MAX_PIXELS,
     MAX_PROMPT_LENGTH,
     MAX_SEED,
     MAX_STEPS,
     MIN_CFG,
+    MIN_CLIP_SKIP,
     MIN_DIMENSION,
+    MIN_HIRES_DENOISE,
+    MIN_HIRES_SCALE,
     MIN_SEED,
     MIN_STEPS,
     RANDOM_SEED,
     SUPPORTED_MODES,
+    SUPPORTED_SAMPLERS,
+    SUPPORTED_SCHEDULERS,
+    UPSCALE_FACTORS,
 )
 from app.db_models import Generation, Image
 from app.domain import GenerationStatus
+from app.quality import compute_render_plan, diffusion_exceeds_limit
+from app.styles import STYLE_PRESETS
+
+
+class LoraRequest(BaseModel):
+    """LoRA aplicado em sequência ao checkpoint (até 3 por geração)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="Nome do arquivo na pasta models/loras.")
+    strength_model: float = Field(
+        default=DEFAULT_LORA_STRENGTH, description="Força no modelo de difusão (0 a 1,5)."
+    )
+    strength_clip: float = Field(
+        default=DEFAULT_LORA_STRENGTH, description="Força no codificador de texto (0 a 1,5)."
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("O nome do LoRA não pode estar vazio.")
+        if len(value) > 255:
+            raise ValueError("O nome do LoRA é muito longo.")
+        return value
+
+    @field_validator("strength_model", "strength_clip")
+    @classmethod
+    def _validate_strength(cls, value: float) -> float:
+        if not math.isfinite(value) or not 0.0 <= value <= MAX_LORA_STRENGTH:
+            raise ValueError(f"A força do LoRA deve estar entre 0 e {MAX_LORA_STRENGTH:g}.")
+        return round(float(value), 2)
 
 
 class GenerationRequest(BaseModel):
-    """Parâmetros de uma solicitação de geração (txt2img na v1)."""
+    """Parâmetros de uma solicitação de geração (txt2img com extras opcionais)."""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -43,22 +98,36 @@ class GenerationRequest(BaseModel):
             "examples": [
                 {
                     "prompt": (
-                        "Crie um guerreiro medieval utilizando uma armadura dourada, "
-                        "segurando uma espada flamejante, em um cenário sombrio."
+                        "medieval warrior wearing ornate golden armor, holding a flaming sword, "
+                        "dark atmospheric background, dramatic cinematic lighting, volumetric fog, "
+                        "highly detailed, sharp focus, fantasy concept art, epic composition"
                     ),
-                    "negative_prompt": "baixa qualidade, borrado, deformado",
+                    "negative_prompt": (
+                        "low quality, worst quality, lowres, blurry, deformed, disfigured, "
+                        "bad anatomy, bad hands, extra fingers, watermark, text"
+                    ),
+                    "model": "DreamShaper_8_pruned.safetensors",
                     "width": 512,
                     "height": 512,
                     "count": 1,
                     "seed": -1,
                     "steps": 25,
                     "cfg": 7.0,
+                    "sampler": "dpmpp_2m",
+                    "scheduler": "karras",
+                    "style": "fantasy",
+                    "clip_skip": 1,
+                    "hires_fix": True,
+                    "hires_scale": 1.5,
+                    "hires_denoise": 0.45,
+                    "hires_steps": 15,
+                    "upscale_factor": 0,
                 }
             ]
         },
     )
 
-    prompt: str = Field(description="Descrição da imagem desejada.")
+    prompt: str = Field(description="Descrição da imagem desejada (idealmente em inglês).")
     negative_prompt: str = Field(
         default="", description="Descrição do que deve ser evitado na imagem."
     )
@@ -66,15 +135,54 @@ class GenerationRequest(BaseModel):
         default=None,
         description="Nome do checkpoint. Se omitido, usa o modelo padrão disponível.",
     )
-    width: int = Field(default=DEFAULT_WIDTH, description="Largura em pixels (múltipla de 8).")
-    height: int = Field(default=DEFAULT_HEIGHT, description="Altura em pixels (múltipla de 8).")
+    width: int = Field(default=DEFAULT_WIDTH, description="Largura base em pixels (múltipla de 8).")
+    height: int = Field(
+        default=DEFAULT_HEIGHT, description="Altura base em pixels (múltipla de 8)."
+    )
     count: int = Field(default=DEFAULT_COUNT, description="Quantidade de imagens (1 a 4).")
     seed: int = Field(
         default=RANDOM_SEED, description="Seed base; -1 para escolher uma seed aleatória."
     )
-    steps: int = Field(default=DEFAULT_STEPS, description="Número de etapas de amostragem.")
+    steps: int = Field(default=DEFAULT_STEPS, description="Número de etapas da primeira passada.")
     cfg: float = Field(default=DEFAULT_CFG, description="Escala de orientação (CFG).")
     mode: str = Field(default="txt2img", description="Modo de geração.")
+
+    # ---------------------------------------------------------------- amostragem e texto
+    sampler: str = Field(default=DEFAULT_SAMPLER, description="Amostrador do ComfyUI.")
+    scheduler: str = Field(default=DEFAULT_SCHEDULER, description="Agendador do ComfyUI.")
+    clip_skip: int = Field(
+        default=DEFAULT_CLIP_SKIP, description="Camadas finais do CLIP ignoradas (1 a 4)."
+    )
+    style: str = Field(
+        default="none",
+        description="Preset de estilo aplicado ao prompt/negativo na pasta de estilos.",
+    )
+
+    # ---------------------------------------------------------------- pós-processamento
+    vae: str = Field(
+        default=AUTO_VAE,
+        description="'auto', 'embedded' ou o nome de um arquivo em models/vae.",
+    )
+    hires_fix: bool = Field(default=DEFAULT_HIRES_FIX, description="Ativa a segunda passada.")
+    hires_scale: float = Field(
+        default=DEFAULT_HIRES_SCALE, description="Fator de ampliação latente (1,2 a 2,0)."
+    )
+    hires_denoise: float = Field(
+        default=DEFAULT_HIRES_DENOISE, description="Denoise da segunda passada (0,2 a 0,8)."
+    )
+    hires_steps: int = Field(
+        default=DEFAULT_HIRES_STEPS, description="Passos da segunda passada."
+    )
+    upscale_factor: int = Field(
+        default=DEFAULT_UPSCALE_FACTOR, description="Upscale opcional com modelo (0, 2 ou 4)."
+    )
+    upscaler: str | None = Field(
+        default=None,
+        description="Nome do modelo em models/upscale_models; se omitido, usa o recomendado.",
+    )
+    loras: list[LoraRequest] = Field(
+        default_factory=list, description="LoRAs aplicados em sequência (0 a 3)."
+    )
 
     @field_validator("prompt")
     @classmethod
@@ -113,6 +221,104 @@ class GenerationRequest(BaseModel):
     def _validate_mode(cls, value: str) -> str:
         if value not in SUPPORTED_MODES:
             raise ValueError("Modo de geração não suportado nesta versão.")
+        return value
+
+    @field_validator("sampler")
+    @classmethod
+    def _validate_sampler(cls, value: str) -> str:
+        value = value.strip()
+        if value not in SUPPORTED_SAMPLERS:
+            supported = ", ".join(SUPPORTED_SAMPLERS)
+            raise ValueError(f"Amostrador não suportado. Use um destes: {supported}.")
+        return value
+
+    @field_validator("scheduler")
+    @classmethod
+    def _validate_scheduler(cls, value: str) -> str:
+        value = value.strip()
+        if value not in SUPPORTED_SCHEDULERS:
+            supported = ", ".join(SUPPORTED_SCHEDULERS)
+            raise ValueError(f"Agendador não suportado. Use um destes: {supported}.")
+        return value
+
+    @field_validator("clip_skip")
+    @classmethod
+    def _validate_clip_skip(cls, value: int) -> int:
+        if not MIN_CLIP_SKIP <= value <= MAX_CLIP_SKIP:
+            raise ValueError(f"O Clip Skip deve estar entre {MIN_CLIP_SKIP} e {MAX_CLIP_SKIP}.")
+        return value
+
+    @field_validator("style")
+    @classmethod
+    def _validate_style(cls, value: str) -> str:
+        value = value.strip().lower() or "none"
+        if value not in STYLE_PRESETS:
+            valid = ", ".join(sorted(STYLE_PRESETS))
+            raise ValueError(f"Estilo desconhecido. Use um destes: {valid}.")
+        return value
+
+    @field_validator("vae")
+    @classmethod
+    def _validate_vae(cls, value: str) -> str:
+        value = value.strip() or AUTO_VAE
+        if len(value) > 255:
+            raise ValueError("O nome do VAE é muito longo.")
+        return value
+
+    @field_validator("upscaler")
+    @classmethod
+    def _validate_upscaler(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            return None
+        if len(value) > 255:
+            raise ValueError("O nome do upscaler é muito longo.")
+        return value
+
+    @field_validator("hires_scale")
+    @classmethod
+    def _validate_hires_scale(cls, value: float) -> float:
+        if not math.isfinite(value) or not MIN_HIRES_SCALE <= value <= MAX_HIRES_SCALE:
+            raise ValueError(
+                f"A escala do Hires fix deve estar entre {MIN_HIRES_SCALE:g} e {MAX_HIRES_SCALE:g}."
+            )
+        return round(float(value), 2)
+
+    @field_validator("hires_denoise")
+    @classmethod
+    def _validate_hires_denoise(cls, value: float) -> float:
+        if not math.isfinite(value) or not MIN_HIRES_DENOISE <= value <= MAX_HIRES_DENOISE:
+            raise ValueError(
+                f"O denoise do Hires fix deve estar entre {MIN_HIRES_DENOISE:g} e "
+                f"{MAX_HIRES_DENOISE:g}."
+            )
+        return round(float(value), 2)
+
+    @field_validator("hires_steps")
+    @classmethod
+    def _validate_hires_steps(cls, value: int) -> int:
+        if not MIN_STEPS <= value <= MAX_STEPS:
+            raise ValueError(f"Os passos do Hires fix devem estar entre {MIN_STEPS} e {MAX_STEPS}.")
+        return value
+
+    @field_validator("upscale_factor")
+    @classmethod
+    def _validate_upscale_factor(cls, value: int) -> int:
+        if value not in UPSCALE_FACTORS:
+            allowed = ", ".join(str(item) for item in UPSCALE_FACTORS)
+            raise ValueError(f"O fator de upscale deve ser um destes: {allowed}.")
+        return value
+
+    @field_validator("loras")
+    @classmethod
+    def _validate_loras(cls, value: list[LoraRequest]) -> list[LoraRequest]:
+        if len(value) > MAX_LORAS_PER_JOB:
+            raise ValueError(f"Use no máximo {MAX_LORAS_PER_JOB} LoRAs por geração.")
+        names = [item.name for item in value]
+        if len(set(names)) != len(names):
+            raise ValueError("Não repita o mesmo LoRA na mesma geração.")
         return value
 
     @field_validator("width")
@@ -162,6 +368,19 @@ class GenerationRequest(BaseModel):
             raise ValueError(
                 f"A resolução máxima é de {max_pixels} pixels (por exemplo, 1024 × 1024)."
             )
+        plan = compute_render_plan(
+            self.width,
+            self.height,
+            hires_fix=self.hires_fix,
+            hires_scale=self.hires_scale,
+            upscale_factor=self.upscale_factor,
+        )
+        if diffusion_exceeds_limit(plan):
+            raise ValueError(
+                "Com Hires fix esta resolução passaria dos limites de difusão "
+                f"({plan.diffusion_width} × {plan.diffusion_height} px; máximo de 1536 px por "
+                "lado e 1,8 megapixel). Reduza a resolução base, o fator de hires ou use 'Rápida'."
+            )
         return self
 
 
@@ -173,6 +392,45 @@ def _validate_dimension(value: int, label: str) -> int:
     return value
 
 
+class LoraOut(BaseModel):
+    name: str
+    strength_model: float
+    strength_clip: float
+
+
+def _generation_params(generation: Generation) -> dict[str, Any]:
+    params = generation.params if isinstance(generation.params, dict) else {}
+    plan = params.get("render_plan") if isinstance(params.get("render_plan"), dict) else {}
+    loras_raw = params.get("loras") if isinstance(params.get("loras"), list) else []
+    original_negative = params.get("original_negative_prompt")
+    if not isinstance(original_negative, str):
+        original_negative = generation.negative_prompt
+    loras: list[LoraOut] = []
+    for item in loras_raw:
+        if not isinstance(item, dict):
+            continue
+        try:
+            loras.append(LoraOut.model_validate(item))
+        except Exception:  # pragma: no cover - dados antigos/corrompidos
+            continue
+    return {
+        "style": str(params.get("style", "none")),
+        "original_prompt": str(params.get("original_prompt", generation.prompt)),
+        "original_negative_prompt": original_negative,
+        "clip_skip": int(params.get("clip_skip", DEFAULT_CLIP_SKIP)),
+        "vae": str(params.get("vae", EMBEDDED_VAE)),
+        "hires_fix": bool(params.get("hires_fix", False)),
+        "hires_scale": float(params.get("hires_scale", DEFAULT_HIRES_SCALE)),
+        "hires_denoise": float(params.get("hires_denoise", DEFAULT_HIRES_DENOISE)),
+        "hires_steps": int(params.get("hires_steps", DEFAULT_HIRES_STEPS)),
+        "upscale_factor": int(params.get("upscale_factor", 0)),
+        "upscaler": params.get("upscaler"),
+        "loras": loras,
+        "output_width": int(plan.get("output_width", generation.width)),
+        "output_height": int(plan.get("output_height", generation.height)),
+    }
+
+
 class ImageOut(BaseModel):
     id: str
     generation_id: str
@@ -180,16 +438,30 @@ class ImageOut(BaseModel):
     seed: int
     width: int
     height: int
+    base_width: int
+    base_height: int
     file_size: int
     created_at: datetime
     prompt: str
+    original_prompt: str
     negative_prompt: str
+    original_negative_prompt: str
     model: str
     mode: str
     steps: int
     cfg: float
     sampler: str
     scheduler: str
+    style: str
+    clip_skip: int
+    vae: str
+    hires_fix: bool
+    hires_scale: float
+    hires_denoise: float
+    hires_steps: int
+    upscale_factor: int
+    upscaler: str | None
+    loras: list[LoraOut] = Field(default_factory=list)
     url: str
     thumbnail_url: str
     download_url: str
@@ -197,6 +469,7 @@ class ImageOut(BaseModel):
     @classmethod
     def from_db(cls, image: Image, generation: Generation | None = None) -> ImageOut:
         gen = generation or image.generation
+        meta = _generation_params(gen)
         return cls(
             id=image.id,
             generation_id=image.generation_id,
@@ -204,16 +477,30 @@ class ImageOut(BaseModel):
             seed=image.seed,
             width=image.width,
             height=image.height,
+            base_width=gen.width,
+            base_height=gen.height,
             file_size=image.file_size,
             created_at=image.created_at,
             prompt=gen.prompt,
             negative_prompt=gen.negative_prompt,
+            original_negative_prompt=meta["original_negative_prompt"],
             model=gen.model,
             mode=gen.mode,
             steps=gen.steps,
             cfg=gen.cfg,
             sampler=gen.sampler,
             scheduler=gen.scheduler,
+            style=meta["style"],
+            original_prompt=meta["original_prompt"],
+            clip_skip=meta["clip_skip"],
+            vae=meta["vae"],
+            hires_fix=meta["hires_fix"],
+            hires_scale=meta["hires_scale"],
+            hires_denoise=meta["hires_denoise"],
+            hires_steps=meta["hires_steps"],
+            upscale_factor=meta["upscale_factor"],
+            upscaler=meta["upscaler"],
+            loras=meta["loras"],
             url=f"/api/images/{image.id}/file",
             thumbnail_url=(
                 f"/api/images/{image.id}/thumbnail"
@@ -229,16 +516,30 @@ class GenerationOut(BaseModel):
     status: GenerationStatus
     mode: str
     prompt: str
+    original_prompt: str
     negative_prompt: str
+    original_negative_prompt: str
     model: str
     width: int
     height: int
+    output_width: int
+    output_height: int
     count: int
     seed: int
     steps: int
     cfg: float
     sampler: str
     scheduler: str
+    style: str
+    clip_skip: int
+    vae: str
+    hires_fix: bool
+    hires_scale: float
+    hires_denoise: float
+    hires_steps: int
+    upscale_factor: int
+    upscaler: str | None
+    loras: list[LoraOut] = Field(default_factory=list)
     progress: float
     current_step: int
     total_steps: int
@@ -252,6 +553,7 @@ class GenerationOut(BaseModel):
 
     @classmethod
     def from_db(cls, generation: Generation, queue_position: int | None = None) -> GenerationOut:
+        meta = _generation_params(generation)
         images = [
             ImageOut.from_db(image, generation)
             for image in sorted(generation.images, key=lambda item: item.position)
@@ -261,16 +563,30 @@ class GenerationOut(BaseModel):
             status=generation.status,
             mode=generation.mode,
             prompt=generation.prompt,
+            original_prompt=meta["original_prompt"],
             negative_prompt=generation.negative_prompt,
+            original_negative_prompt=meta["original_negative_prompt"],
             model=generation.model,
             width=generation.width,
             height=generation.height,
+            output_width=meta["output_width"],
+            output_height=meta["output_height"],
             count=generation.count,
             seed=generation.seed,
             steps=generation.steps,
             cfg=generation.cfg,
             sampler=generation.sampler,
             scheduler=generation.scheduler,
+            style=meta["style"],
+            clip_skip=meta["clip_skip"],
+            vae=meta["vae"],
+            hires_fix=meta["hires_fix"],
+            hires_scale=meta["hires_scale"],
+            hires_denoise=meta["hires_denoise"],
+            hires_steps=meta["hires_steps"],
+            upscale_factor=meta["upscale_factor"],
+            upscaler=meta["upscaler"],
+            loras=meta["loras"],
             progress=generation.progress,
             current_step=generation.current_step,
             total_steps=generation.total_steps,
@@ -306,6 +622,26 @@ class ModelInfoOut(BaseModel):
     reason: str | None = None
     size_bytes: int = 0
     is_default: bool = False
+    description: str | None = None
+    license: str | None = None
+    recommended: bool = False
+
+
+class AssetInfoOut(BaseModel):
+    name: str
+    display_name: str
+    size_bytes: int = 0
+    recommended: bool = False
+    description: str | None = None
+    license: str | None = None
+
+
+class StylePresetOut(BaseModel):
+    id: str
+    label: str
+    description: str
+    suffix: str
+    negative_extra: str
 
 
 class ModelListOut(BaseModel):
@@ -313,6 +649,12 @@ class ModelListOut(BaseModel):
     default_model: str | None
     models_dir: str
     supported_families: list[str]
+    vaes: list[AssetInfoOut] = Field(default_factory=list)
+    upscalers: list[AssetInfoOut] = Field(default_factory=list)
+    loras: list[AssetInfoOut] = Field(default_factory=list)
+    default_vae: str | None = None
+    default_upscaler: str | None = None
+    styles: list[StylePresetOut] = Field(default_factory=list)
 
 
 class EngineStatusOut(BaseModel):

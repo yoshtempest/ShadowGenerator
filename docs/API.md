@@ -14,14 +14,14 @@ Base local padrão: `http://127.0.0.1:8000`
 | `204` | Exclusão bem-sucedida (sem corpo) |
 | `404` | Geração/imagem não encontrada ou arquivo ausente no disco |
 | `409` | Conflito: cancelar/excluir geração não ativa, excluir imagem de geração ativa |
-| `422` | Dados inválidos, modelo desconhecido ou família não suportada |
+| `422` | Dados inválidos, modelo/VAE/upscaler/LoRA desconhecido ou não instalado, família não suportada |
 | `503` | ComfyUI offline ou nenhum checkpoint instalado |
 
 ## Limites e padrões
 
 | Campo | Regra |
 | --- | --- |
-| `prompt` | Obrigatório, sem espaços nas pontas, 1–2.000 caracteres |
+| `prompt` | Obrigatório, sem espaços nas pontas, 1–2.000 caracteres (recomendado em inglês) |
 | `negative_prompt` | 0–2.000 caracteres (padrão `""`) |
 | `model` | Nome relativo na pasta de checkpoints; omitido/vazio usa o padrão |
 | `width`, `height` | 256–1.536, múltiplos de 8, `width * height <= 1.048.576` (padrões 512×512) |
@@ -30,7 +30,23 @@ Base local padrão: `http://127.0.0.1:8000`
 | `steps` | 1–60 (padrão 25) |
 | `cfg` | 1–20 (padrão 7), arredondado para 2 casas |
 | `mode` | Apenas `"txt2img"` na v1 |
+| `sampler` | `dpmpp_2m` (padrão), `dpmpp_2m_sde`, `dpmpp_3m_sde`, `euler`, `euler_ancestral`, `heun` |
+| `scheduler` | `karras` (padrão), `normal`, `exponential`, `sgm_uniform`, `simple` |
+| `clip_skip` | 1–4 (padrão 1) |
+| `style` | `none` (padrão), `realistic`, `fantasy`, `digital_art`, `cinematic`, `anime`, `editorial` |
+| `vae` | `auto` (padrão: VAE instalado preferido ou embutido), `embedded`, ou arquivo de `models/vae` |
+| `hires_fix` | booleano (padrão `false` na API) |
+| `hires_scale` | 1,2–2,0 (padrão 1,5) |
+| `hires_denoise` | 0,2–0,8 (padrão 0,45) |
+| `hires_steps` | 1–60 (padrão 15) |
+| `upscale_factor` | `0` (padrão), `2` ou `4` |
+| `upscaler` | Nome em `models/upscale_models`; se omitido, usa o recomendado instalado |
+| `loras` | Lista de 0–3 objetos `{"name", "strength_model", "strength_clip"}`; forças 0–1,5 (padrão 0,8); nomes únicos |
+| Resolução de difusão | Após Hires: lado máximo 1.536 px e máximo de 1.800.000 pixels |
+| Saída final | Após upscale: lado máximo 2.048 px e máximo de 4.194.304 pixels (redução proporcional em Lanczos) |
 | Famílias de modelo | Apenas `sd15` executável; outras aparecem no catálogo como não suportadas |
+
+O estilo escolhido é aplicado **no backend**: `prompt` e `negative_prompt` retornados em `GenerationOut`/`ImageOut` são o texto final enviado ao motor; o texto digitado pelo usuário fica em `original_prompt` e `original_negative_prompt`.
 
 ## Objetos
 
@@ -38,20 +54,31 @@ Base local padrão: `http://127.0.0.1:8000`
 
 ```json
 {
-  "prompt": "Crie um guerreiro medieval utilizando uma armadura dourada, segurando uma espada flamejante, em um cenário sombrio.",
-  "negative_prompt": "baixa qualidade, borrado, texto",
-  "model": "v1-5-pruned-emaonly.safetensors",
+  "prompt": "medieval warrior wearing ornate golden armor, holding a flaming sword, dark atmospheric background, dramatic cinematic lighting, volumetric fog, highly detailed, sharp focus, fantasy concept art, epic composition",
+  "negative_prompt": "low quality, worst quality, lowres, blurry, deformed, disfigured, bad anatomy, bad hands, extra fingers, watermark, text",
+  "model": "DreamShaper_8_pruned.safetensors",
   "width": 512,
-  "height": 512,
+  "height": 768,
   "count": 1,
   "seed": -1,
   "steps": 25,
   "cfg": 7.0,
-  "mode": "txt2img"
+  "mode": "txt2img",
+  "sampler": "dpmpp_2m",
+  "scheduler": "karras",
+  "clip_skip": 1,
+  "style": "fantasy",
+  "vae": "auto",
+  "hires_fix": true,
+  "hires_scale": 1.5,
+  "hires_denoise": 0.45,
+  "hires_steps": 15,
+  "upscale_factor": 0,
+  "loras": []
 }
 ```
 
-`model` é opcional; campos não enviados usam os padrões. Campos desconhecidos são rejeitados (`extra="forbid"`).
+Todos os campos além de `prompt` são opcionais; campos não enviados usam os padrões. Campos desconhecidos são rejeitados (`extra="forbid"`).
 
 ### `ImageOut`
 
@@ -61,23 +88,39 @@ Base local padrão: `http://127.0.0.1:8000`
   "generation_id": "01154010-9d2f-4b6c-9c21-8e5c3e0c1a2b",
   "position": 0,
   "seed": 12345,
-  "width": 512,
-  "height": 512,
-  "file_size": 551480,
+  "width": 768,
+  "height": 1152,
+  "base_width": 512,
+  "base_height": 768,
+  "file_size": 976480,
   "created_at": "2026-12-30T01:30:17.391267Z",
-  "prompt": "Crie um guerreiro medieval...",
-  "negative_prompt": "baixa qualidade, texto",
-  "model": "v1-5-pruned-emaonly.safetensors",
+  "prompt": "medieval warrior ... , epic fantasy concept art, dramatic cinematic lighting, volumetric fog, intricate details, highly detailed, matte painting, sharp focus",
+  "original_prompt": "medieval warrior ...",
+  "negative_prompt": "low quality, ... , photo, low detail, blurry, flat lighting",
+  "original_negative_prompt": "low quality, ...",
+  "model": "DreamShaper_8_pruned.safetensors",
   "mode": "txt2img",
-  "steps": 12,
+  "steps": 25,
   "cfg": 7.0,
   "sampler": "dpmpp_2m",
   "scheduler": "karras",
+  "style": "fantasy",
+  "clip_skip": 1,
+  "vae": "vae-ft-mse-840000-ema-pruned.safetensors",
+  "hires_fix": true,
+  "hires_scale": 1.5,
+  "hires_denoise": 0.45,
+  "hires_steps": 15,
+  "upscale_factor": 0,
+  "upscaler": null,
+  "loras": [],
   "url": "/api/images/3badf4dc-.../file",
   "thumbnail_url": "/api/images/3badf4dc-.../thumbnail",
   "download_url": "/api/images/3badf4dc-.../download"
 }
 ```
+
+`width`/`height` são as dimensões finais do arquivo; `base_width`/`base_height` são as dimensões base solicitadas. Quando `vae` é `auto`, o campo retorna o VAE efetivamente resolvido (por exemplo, `vae-ft-mse-840000-ema-pruned.safetensors` ou `embedded`).
 
 ### `GenerationOut`
 
@@ -86,20 +129,34 @@ Base local padrão: `http://127.0.0.1:8000`
   "id": "01154010-9d2f-4b6c-9c21-8e5c3e0c1a2b",
   "status": "running",
   "mode": "txt2img",
-  "prompt": "Crie um guerreiro medieval...",
-  "negative_prompt": "baixa qualidade, texto",
-  "model": "v1-5-pruned-emaonly.safetensors",
+  "prompt": "medieval warrior ...",
+  "original_prompt": "medieval warrior ...",
+  "negative_prompt": "low quality, ...",
+  "original_negative_prompt": "low quality, ...",
+  "model": "DreamShaper_8_pruned.safetensors",
   "width": 512,
-  "height": 512,
+  "height": 768,
+  "output_width": 768,
+  "output_height": 1152,
   "count": 1,
   "seed": 12345,
-  "steps": 12,
+  "steps": 25,
   "cfg": 7.0,
   "sampler": "dpmpp_2m",
   "scheduler": "karras",
+  "style": "fantasy",
+  "clip_skip": 1,
+  "vae": "vae-ft-mse-840000-ema-pruned.safetensors",
+  "hires_fix": true,
+  "hires_scale": 1.5,
+  "hires_denoise": 0.45,
+  "hires_steps": 15,
+  "upscale_factor": 0,
+  "upscaler": null,
+  "loras": [],
   "progress": 33.3,
-  "current_step": 4,
-  "total_steps": 12,
+  "current_step": 11,
+  "total_steps": 35,
   "current_image": 0,
   "queue_position": null,
   "error": null,
@@ -110,7 +167,7 @@ Base local padrão: `http://127.0.0.1:8000`
 }
 ```
 
-`status`: `queued`, `running`, `completed`, `failed`, `cancelled`. `seed` da geração é a seed base solicitada (`-1` quando aleatória); a seed efetiva de cada imagem está em `ImageOut.seed` (e em `images[].seed` quando concluída).
+`status`: `queued`, `running`, `completed`, `failed`, `cancelled`. `seed` da geração é a seed base solicitada (`-1` quando aleatória); a seed efetiva de cada imagem está em `ImageOut.seed`. `total_steps = count * (steps + hires_steps quando hires_fix)`; `output_width`/`output_height` refletem o plano de renderização (Hires + upscale limitado).
 
 ## Sistema
 
@@ -143,7 +200,7 @@ curl -s http://127.0.0.1:8000/api/health
 
 ### `GET /api/models`
 
-Lista os checkpoints encontrados, destaca o padrão e informa quais famílias são suportadas. Também inclui modelos desabilitados com `supported: false`, `family` e `reason`.
+Lista checkpoints, VAEs, upscalers, LoRAs e estilos disponíveis. Inclui modelos de outras famílias com `supported: false`, `family` e `reason`; assets instalados trazem tamanho, licença, descrição e marcação de recomendado.
 
 ```bash
 curl -s http://127.0.0.1:8000/api/models
@@ -153,39 +210,97 @@ curl -s http://127.0.0.1:8000/api/models
 {
   "models": [
     {
+      "name": "DreamShaper_8_pruned.safetensors",
+      "display_name": "DreamShaper 8",
+      "family": "sd15",
+      "supported": true,
+      "reason": null,
+      "size_bytes": 2132625894,
+      "is_default": true,
+      "description": "Versátil: fantasia, ilustração, retratos e cenas gerais.",
+      "license": "CreativeML OpenRAIL-M",
+      "recommended": true
+    },
+    {
       "name": "v1-5-pruned-emaonly.safetensors",
-      "display_name": "v1 5 pruned emaonly",
+      "display_name": "Stable Diffusion 1.5 (base)",
       "family": "sd15",
       "supported": true,
       "reason": null,
       "size_bytes": 4265146304,
-      "is_default": true
+      "is_default": false,
+      "description": "Checkpoint original de pesquisa; útil para comparação.",
+      "license": "CreativeML OpenRAIL-M",
+      "recommended": false
     }
   ],
-  "default_model": "v1-5-pruned-emaonly.safetensors",
+  "default_model": "DreamShaper_8_pruned.safetensors",
   "models_dir": "/home/Marcelo/projects/ShadowGenerator/engine/ComfyUI/models/checkpoints",
-  "supported_families": ["sd15"]
+  "supported_families": ["sd15"],
+  "vaes": [
+    {
+      "name": "vae-ft-mse-840000-ema-pruned.safetensors",
+      "display_name": "VAE MSE 840000 (recomendado)",
+      "size_bytes": 334641190,
+      "recommended": true,
+      "description": "VAE oficial afinado no MSE: melhora cor, contraste e rostos.",
+      "license": "CreativeML OpenRAIL-M"
+    }
+  ],
+  "upscalers": [
+    {
+      "name": "RealESRGAN_x4plus.pth",
+      "display_name": "Real-ESRGAN x4plus",
+      "size_bytes": 67040989,
+      "recommended": true,
+      "description": "Upscale 4× para fotografia e uso geral.",
+      "license": "BSD-3-Clause (Real-ESRGAN)"
+    }
+  ],
+  "loras": [],
+  "default_vae": "vae-ft-mse-840000-ema-pruned.safetensors",
+  "default_upscaler": "RealESRGAN_x4plus.pth",
+  "styles": [
+    {
+      "id": "fantasy",
+      "label": "Fantasia épica",
+      "description": "Concept art épica, iluminação dramática e névoa volumétrica.",
+      "suffix": "epic fantasy concept art, dramatic cinematic lighting, volumetric fog, intricate details, highly detailed, matte painting, sharp focus",
+      "negative_extra": "photo, low detail, blurry, flat lighting"
+    }
+  ]
 }
 ```
+
+O padrão de checkpoint é `SHADOW_DEFAULT_MODEL` se existir; caso contrário, prefere finetunes curados recomendados (DreamShaper 8, Realistic Vision V6.0) e depois qualquer outro SD 1.5.
 
 ## Gerações
 
 ### `POST /api/generations` → `202`
 
-Cria uma geração enfileirada. Retorna `503` se o ComfyUI estiver offline ou se não houver checkpoint instalado; `422` para modelo desconhecido/não suportado ou campos inválidos.
+Cria uma geração enfileirada. Retorna `503` se o ComfyUI estiver offline ou se não houver checkpoint instalado; `422` para modelo/asset desconhecido ou não instalado, campos inválidos ou limites de difusão/saída excedidos. O `model` e o `vae` solicitados são resolvidos e registrados na geração.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/api/generations \
   -H 'Content-Type: application/json' \
   -d '{
-    "prompt": "Crie um guerreiro medieval utilizando uma armadura dourada, segurando uma espada flamejante, em um cenário sombrio.",
-    "negative_prompt": "baixa qualidade, borrado",
+    "prompt": "medieval warrior wearing ornate golden armor, holding a flaming sword, dark atmospheric background, dramatic cinematic lighting, volumetric fog, highly detailed, sharp focus, fantasy concept art, epic composition",
+    "negative_prompt": "low quality, worst quality, lowres, blurry, deformed, disfigured, bad anatomy, bad hands, extra fingers, watermark, text",
     "width": 512,
-    "height": 512,
+    "height": 768,
     "count": 1,
     "seed": 42,
-    "steps": 20,
-    "cfg": 7
+    "steps": 25,
+    "cfg": 7.0,
+    "sampler": "dpmpp_2m",
+    "scheduler": "karras",
+    "style": "fantasy",
+    "vae": "auto",
+    "hires_fix": true,
+    "hires_scale": 1.5,
+    "hires_denoise": 0.45,
+    "hires_steps": 15,
+    "upscale_factor": 0
   }'
 ```
 
@@ -251,6 +366,11 @@ Entrega a miniatura WebP (`image/webp`). Se a miniatura não existir, entrega o 
 
 Entrega o arquivo original como anexo (`Content-Disposition: attachment`) com nome `shadow-<8 primeiros caracteres do id>-seed-<seed>.<ext>` e `Cache-Control: no-store`.
 
+Imagens PNG baixadas carregam metadados embutidos em chunks de texto comprimidos:
+
+- **`shadowgenerator`**: JSON com `software`, prompts final e original, negativo final e original, modelo, seed, steps, CFG, sampler, scheduler, estilo, Clip Skip, VAE resolvido, Hires (`hires_fix`, `hires_scale`, `hires_denoise`, `hires_steps`), upscale (`upscale_factor`, `upscaler`), `loras`, dimensões base/difusão/saída (`base_*`, `diffusion_*`, `output_*`, `width`, `height`).
+- **`parameters`**: resumo textual estilo A1111 com prompt, negativo, steps, sampler, scheduler, CFG, seed, tamanho, modelo, VAE e Clip Skip.
+
 ```bash
 curl -OJ http://127.0.0.1:8000/api/images/<id>/download
 ```
@@ -296,11 +416,11 @@ O frontend pode enviar mensagens, mas o servidor não define comandos de control
 # 1. Criar a geração e capturar o ID (requer jq)
 ID=$(curl -s -X POST http://127.0.0.1:8000/api/generations \
   -H 'Content-Type: application/json' \
-  -d '{"prompt":"Um farol solitário em um mar revolto ao anoitecer","width":512,"height":512,"steps":20,"seed":77}' \
+  -d '{"prompt":"lighthouse on a stormy sea at dusk, dramatic clouds, cinematic lighting, highly detailed","width":512,"height":512,"steps":20,"seed":77,"style":"cinematic","hires_fix":true,"hires_steps":10}' \
   | jq -r .id)
 
 # 2. Consultar até concluir (ou usar o WebSocket /ws no navegador/cliente)
-watch -n 1 "curl -s http://127.0.0.1:8000/api/generations/$ID | jq '{status,progress,current_step,images:[.images[].id]}'"
+watch -n 1 "curl -s http://127.0.0.1:8000/api/generations/$ID | jq '{status,progress,current_step,total_steps,images:[.images[].id]}'"
 
 # 3. Baixar a primeira imagem (se quiser o arquivo como anexo)
 IMG=$(curl -s http://127.0.0.1:8000/api/generations/$ID | jq -r '.images[0].id')

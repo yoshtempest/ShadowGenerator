@@ -1,5 +1,6 @@
 import { isActiveStatus, isTerminalStatus } from '../lib/format';
 import type {
+  AssetInfo,
   EngineStatus,
   GenerationOut,
   HealthResponse,
@@ -10,6 +11,7 @@ import type {
   QueueStats,
   SocketStatus,
   StudioEvent,
+  StylePresetInfo,
 } from '../types';
 
 export interface StudioState {
@@ -19,6 +21,12 @@ export interface StudioState {
   defaultModel: string | null;
   modelsDir: string;
   supportedFamilies: string[];
+  vaes: AssetInfo[];
+  upscalers: AssetInfo[];
+  loras: AssetInfo[];
+  defaultVae: string | null;
+  defaultUpscaler: string | null;
+  styles: StylePresetInfo[];
   modelsLoaded: boolean;
   images: ImageOut[];
   imagesTotal: number;
@@ -39,6 +47,12 @@ export const initialStudioState: StudioState = {
   defaultModel: null,
   modelsDir: '',
   supportedFamilies: [],
+  vaes: [],
+  upscalers: [],
+  loras: [],
+  defaultVae: null,
+  defaultUpscaler: null,
+  styles: [],
   modelsLoaded: false,
   images: [],
   imagesTotal: 0,
@@ -171,6 +185,12 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         defaultModel: action.data.default_model,
         modelsDir: action.data.models_dir,
         supportedFamilies: action.data.supported_families,
+        vaes: action.data.vaes ?? [],
+        upscalers: action.data.upscalers ?? [],
+        loras: action.data.loras ?? [],
+        defaultVae: action.data.default_vae ?? null,
+        defaultUpscaler: action.data.default_upscaler ?? null,
+        styles: action.data.styles ?? [],
         modelsLoaded: true,
       };
 

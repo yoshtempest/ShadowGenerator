@@ -8,14 +8,17 @@ COMFYUI_HOST="${SHADOW_COMFYUI_HOST:-127.0.0.1}"
 COMFYUI_PORT="${SHADOW_COMFYUI_PORT:-8188}"
 
 ENGINE_PYTHON="$ENGINE_VENV/bin/python"
-MODEL_FILE="${SHADOW_MODELS_DIR:-$COMFYUI_DIR/models/checkpoints}/v1-5-pruned-emaonly.safetensors"
+MODELS_PATH="${SHADOW_MODELS_DIR:-$COMFYUI_DIR/models/checkpoints}"
 
 if [[ ! -x "$ENGINE_PYTHON" || ! -f "$COMFYUI_DIR/main.py" ]]; then
   fail "ComfyUI não está instalado. Rode ./scripts/install_engine.sh primeiro."
 fi
 
-if [[ ! -f "$MODEL_FILE" ]]; then
-  warn "Checkpoint SD 1.5 não encontrado em $MODEL_FILE. Rode ./scripts/download_model.sh."
+shopt -s nullglob
+checkpoints=("$MODELS_PATH"/*.safetensors "$MODELS_PATH"/*.ckpt "$MODELS_PATH"/*.pt "$MODELS_PATH"/*.pth)
+shopt -u nullglob
+if [[ ${#checkpoints[@]} -eq 0 ]]; then
+  warn "Nenhum checkpoint encontrado em $MODELS_PATH. Rode ./scripts/download_models.sh."
 fi
 
 log "Iniciando ComfyUI em http://$COMFYUI_HOST:$COMFYUI_PORT (sem --force-fp16)."

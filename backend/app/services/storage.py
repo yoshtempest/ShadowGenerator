@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from PIL import Image as PILImage
-from PIL import ImageOps, UnidentifiedImageError
+from PIL import ImageOps, PngImagePlugin, UnidentifiedImageError
 
 from app.config import Settings
 from app.db_models import Image
@@ -36,7 +38,9 @@ class ImageStorage:
         self.thumbnail_size = settings.thumbnail_size
         self.thumbnail_quality = settings.thumbnail_quality
 
-    def save(self, image_id: str, data: bytes) -> StoredImage:
+    def save(
+        self, image_id: str, data: bytes, metadata: dict[str, Any] | None = None
+    ) -> StoredImage:
         if not data:
             raise ValueError("O motor retornou uma imagem vazia.")
         try:
@@ -47,7 +51,8 @@ class ImageStorage:
                 width, height = opened.size
                 fmt = (opened.format or "PNG").upper()
                 if fmt == "PNG":
-                    extension, payload = ".png", data
+                    extension = ".png"
+                    payload = self._png_with_metadata(opened, metadata) if metadata else data
                     rgb = self._flatten_for_thumbnail(opened)
                 elif fmt == "JPEG":
                     extension, payload = ".jpg", data
@@ -116,6 +121,28 @@ class ImageStorage:
         if not image.thumbnail_filename:
             return None
         return self.thumbnails_dir / Path(image.thumbnail_filename).name
+
+    @staticmethod
+    def _png_with_metadata(image: PILImage.Image, metadata: dict[str, Any]) -> bytes:
+        """Reencoda o PNG sem perdas adicionando os parâmetros de geração."""
+        info = PngImagePlugin.PngInfo()
+        payload = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+        info.add_text("shadowgenerator", payload, zip=True)
+        summary_lines = [
+            str(metadata.get("prompt", "")),
+            f"Negative prompt: {metadata.get('negative_prompt', '')}",
+            (
+                f"Steps: {metadata.get('steps')}, Sampler: {metadata.get('sampler')}, "
+                f"Scheduler: {metadata.get('scheduler')}, CFG scale: {metadata.get('cfg')}, "
+                f"Seed: {metadata.get('seed')}, Size: {metadata.get('width')}x"
+                f"{metadata.get('height')}, Model: {metadata.get('model')}, "
+                f"VAE: {metadata.get('vae')}, Clip skip: {metadata.get('clip_skip')}"
+            ),
+        ]
+        info.add_text("parameters", "\n".join(summary_lines), zip=True)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG", pnginfo=info)
+        return buffer.getvalue()
 
     @staticmethod
     def _flatten_for_thumbnail(image: PILImage.Image) -> PILImage.Image:

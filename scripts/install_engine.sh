@@ -65,5 +65,5 @@ ComfyUI instalado em engine/ComfyUI com ambiente em engine/venv.
 
 Importante:
   - NÃO use --force-fp16 na GTX 1660: neste ambiente isso gerou imagens pretas/vazias.
-  - Baixe o modelo com ./scripts/download_model.sh e inicie com ./scripts/start_engine.sh.
+  - Baixe os modelos com ./scripts/download_models.sh e inicie com ./scripts/start_engine.sh.
 EOF

@@ -10,23 +10,40 @@ import {
 import {
   CUSTOM_RESOLUTION_ID,
   DEFAULT_NEGATIVE_PROMPT,
+  EMBEDDED_VAE,
   LIMITS,
   PROMPT_EXAMPLES,
+  QUALITY_PRESETS,
   RESOLUTION_PRESETS,
+  SAMPLER_OPTIONS,
+  SCHEDULER_OPTIONS,
+  STYLE_OPTIONS,
+  type QualityPresetId,
 } from '../../lib/constants';
 import {
   buildGenerationRequest,
-  type ComposerForm,
+  composeBuilderPrompt,
+  detectQualityPreset,
+  estimateClipTokens,
+  planForForm,
+  qualityPresetPatch,
   resolveDimensions,
+  type ComposerForm,
 } from '../../lib/form';
 import {
   familyLabel,
   formatBytes,
   formatNumber,
   friendlyModelName,
+  samplerLabel,
 } from '../../lib/format';
 import { validateForm } from '../../lib/validation';
-import type { GenerationOut, GenerationRequest, ModelInfo } from '../../types';
+import type {
+  AssetInfo,
+  GenerationOut,
+  GenerationRequest,
+  ModelInfo,
+} from '../../types';
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -37,6 +54,7 @@ import {
   RefreshCwIcon,
   SlidersIcon,
   SparklesIcon,
+  TrashIcon,
 } from '../Icons';
 import styles from './Composer.module.css';
 
@@ -48,6 +66,11 @@ interface ComposerProps {
   modelsLoaded: boolean;
   modelsError: string | null;
   modelsDir: string;
+  vaes: AssetInfo[];
+  upscalers: AssetInfo[];
+  loras: AssetInfo[];
+  defaultVae: string | null;
+  defaultUpscaler: string | null;
   engineOnline: boolean;
   serverOnline: boolean;
   activeJob: GenerationOut | null;
@@ -56,8 +79,53 @@ interface ComposerProps {
   onRefreshModels: () => Promise<boolean>;
 }
 
+interface PromptBuilderState {
+  subject: string;
+  details: string;
+  setting: string;
+  lighting: string;
+  camera: string;
+  finish: string;
+}
+
+const BUILDER_LIGHTING: ReadonlyArray<[string, string]> = [
+  ['', 'Automática'],
+  ['dramatic cinematic lighting, volumetric fog', 'Dramática e cinematográfica'],
+  ['soft natural light, golden hour', 'Luz natural suave / hora dourada'],
+  ['neon lights reflecting on wet asphalt, moody atmosphere', 'Neon sob chuva'],
+  ['bioluminescent glow, god rays, soft mist', 'Bioluminescente / raios de luz'],
+];
+
+const BUILDER_CAMERA: ReadonlyArray<[string, string]> = [
+  ['', 'Automática'],
+  ['85mm lens, shallow depth of field, sharp focus', 'Retrato 85mm (fundo desfocado)'],
+  ['wide-angle street photography, 35mm film', 'Grande angular 35mm'],
+  ['macro details, crisp focus', 'Macro e detalhes'],
+  ['aerial view, epic composition', 'Vista aérea épica'],
+];
+
+const BUILDER_FINISH: ReadonlyArray<[string, string]> = [
+  ['', 'Sem acabamento extra'],
+  ['highly detailed, sharp focus', 'Detalhes e foco nítido'],
+  ['highly detailed, sharp focus, digital painting', 'Pintura digital detalhada'],
+  ['photorealistic, natural skin texture, sharp focus', 'Fotorrealista com pele natural'],
+];
+
+const EMPTY_BUILDER: PromptBuilderState = {
+  subject: '',
+  details: '',
+  setting: '',
+  lighting: '',
+  camera: '',
+  finish: '',
+};
+
 function formatCfg(value: number): string {
   return value.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+}
+
+function formatScale(value: number): string {
+  return `${value.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}×`;
 }
 
 function aspectShape(width: number, height: number): { width: number; height: number } {
@@ -78,13 +146,24 @@ function pickSeed(): number {
   return Math.floor(Math.random() * (LIMITS.maxSeed + 1));
 }
 
+function clampLoraStrength(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(Math.min(LIMITS.maxLoraStrength, Math.max(0, value)) * 100) / 100;
+}
+
 export function Composer({
   form,
   onChange,
   models,
+  defaultModel: _defaultModel,
   modelsLoaded,
   modelsError,
   modelsDir,
+  vaes,
+  upscalers,
+  loras,
+  defaultVae,
+  defaultUpscaler,
   engineOnline,
   serverOnline,
   activeJob,
@@ -94,6 +173,8 @@ export function Composer({
 }: ComposerProps) {
   const [attempted, setAttempted] = useState(false);
   const [refreshingModels, setRefreshingModels] = useState(false);
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [builder, setBuilder] = useState<PromptBuilderState>(EMPTY_BUILDER);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const customWidthRef = useRef<HTMLInputElement>(null);
   const seedRef = useRef<HTMLInputElement>(null);
@@ -108,6 +189,7 @@ export function Composer({
   const errors = useMemo(() => validateForm(form), [form]);
   const isCustom = form.resolutionId === CUSTOM_RESOLUTION_ID;
   const { width, height } = resolveDimensions(form);
+  const plan = useMemo(() => planForForm(form), [form]);
   const pixelProduct = width * height;
   const hasSizeError = Boolean(errors.size);
   const showPromptError = Boolean(errors.prompt) && attempted;
@@ -115,6 +197,28 @@ export function Composer({
   const showNegativeError = Boolean(errors.negativePrompt);
   const promptLength = form.prompt.length;
   const negativeLength = form.negativePrompt.length;
+  const estimatedTokens = estimateClipTokens(form.prompt);
+  const longPrompt = estimatedTokens > LIMITS.clipTokenHint;
+  const selectedStyle =
+    STYLE_OPTIONS.find((item) => item.id === form.style) ?? STYLE_OPTIONS[0]!;
+  const qualityPreset = detectQualityPreset(form);
+  const hasUpscaler = upscalers.length > 0;
+  const selectedVae = vaes.find((item) => item.name === form.vae);
+  const vaeKnown =
+    form.vae === 'auto' || form.vae === EMBEDDED_VAE || selectedVae !== undefined;
+  const upscalerKnown =
+    form.upscaler === '' || upscalers.some((item) => item.name === form.upscaler);
+  const availableLoras = loras.filter(
+    (item) => !form.loras.some((selected) => selected.name === item.name),
+  );
+  const builderPreview = composeBuilderPrompt([
+    builder.subject,
+    builder.details,
+    builder.setting,
+    builder.lighting,
+    builder.camera,
+    builder.finish,
+  ]);
 
   const submitBlocker: { disabled: boolean; hint: string; warning?: boolean } = useMemo(() => {
     if (!serverOnline) {
@@ -208,11 +312,63 @@ export function Composer({
     }
   };
 
+  const handleQualityPreset = useCallback(
+    (preset: Exclude<QualityPresetId, 'custom'>) => {
+      onChange(qualityPresetPatch(preset, hasUpscaler));
+    },
+    [hasUpscaler, onChange],
+  );
+
+  const addLora = useCallback(
+    (name: string) => {
+      if (!name) return;
+      if (form.loras.length >= LIMITS.maxLoras) return;
+      if (form.loras.some((item) => item.name === name)) return;
+      onChange({
+        loras: [
+          ...form.loras,
+          {
+            name,
+            strengthModel: LIMITS.defaultLoraStrength,
+            strengthClip: LIMITS.defaultLoraStrength,
+          },
+        ],
+      });
+    },
+    [form.loras, onChange],
+  );
+
+  const updateLora = useCallback(
+    (index: number, patch: Partial<{ strengthModel: number; strengthClip: number }>) => {
+      onChange({
+        loras: form.loras.map((item, itemIndex) =>
+          itemIndex === index ? { ...item, ...patch } : item,
+        ),
+      });
+    },
+    [form.loras, onChange],
+  );
+
+  const removeLora = useCallback(
+    (index: number) => {
+      onChange({ loras: form.loras.filter((_, itemIndex) => itemIndex !== index) });
+    },
+    [form.loras, onChange],
+  );
+
+  const applyBuilder = useCallback(() => {
+    if (!builderPreview) return;
+    onChange({ prompt: builderPreview.slice(0, LIMITS.maxPromptLength) });
+    promptRef.current?.focus();
+  }, [builderPreview, onChange]);
+
   const stepsFill = `${((form.steps - LIMITS.minSteps) / (LIMITS.maxSteps - LIMITS.minSteps)) * 100}%`;
   const cfgFill = `${((form.cfg - LIMITS.minCfg) / (LIMITS.maxCfg - LIMITS.minCfg)) * 100}%`;
+  const hiresScaleFill = `${((form.hiresScale - LIMITS.minHiresScale) / (LIMITS.maxHiresScale - LIMITS.minHiresScale)) * 100}%`;
+  const hiresDenoiseFill = `${((form.hiresDenoise - LIMITS.minHiresDenoise) / (LIMITS.maxHiresDenoise - LIMITS.minHiresDenoise)) * 100}%`;
   const seedSummary =
     form.seedMode === 'random' ? 'seed aleatória' : `seed ${form.seedValue || '—'}`;
-  const advancedSummary = `${form.steps} passos · CFG ${formatCfg(form.cfg)} · ${seedSummary}`;
+  const advancedSummary = `${form.steps} passos · CFG ${formatCfg(form.cfg)} · ${samplerLabel(form.sampler, form.scheduler)} · ${seedSummary}`;
 
   return (
     <form className={styles.card} onSubmit={handleSubmit} noValidate>
@@ -221,7 +377,7 @@ export function Composer({
           <p className={styles.eyebrow}>Criação</p>
           <h2 className={styles.title}>Crie sua imagem</h2>
         </div>
-        <p className={styles.subtitle}>Descreva a cena e ajuste o essencial.</p>
+        <p className={styles.subtitle}>Descreva a cena em inglês e ajuste o essencial.</p>
       </div>
 
       {/* ---------------------------------------------------------------- modelo */}
@@ -274,10 +430,10 @@ export function Composer({
             <div>
               <p className={styles.emptyModelsTitle}>Nenhum modelo instalado</p>
               <p className={styles.emptyModelsText}>
-                Baixe o Stable Diffusion 1.5 (cerca de 4 GB) executando o comando abaixo no
-                terminal. Depois, atualize a lista.
+                Baixe os checkpoints recomendados (cerca de 2 GB cada) executando o comando
+                abaixo no terminal. Depois, atualize a lista.
               </p>
-              <code className={styles.command}>./scripts/download_model.sh</code>
+              <code className={styles.command}>./scripts/download_models.sh</code>
               {modelsDir && (
                 <p className={styles.emptyModelsPath}>
                   Pasta de checkpoints: <code>{modelsDir}</code>
@@ -340,7 +496,8 @@ export function Composer({
                 <optgroup label="Compatíveis com esta versão">
                   {supportedModels.map((model) => (
                     <option key={model.name} value={model.name}>
-                      {friendlyModelName(model)} · {model.name}
+                      {friendlyModelName(model)}
+                      {model.recommended ? ' ★ recomendado' : ''} · {model.name}
                     </option>
                   ))}
                 </optgroup>
@@ -357,10 +514,22 @@ export function Composer({
               <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
             </div>
             {selectedModel && (
-              <p className={styles.help}>
-                {familyLabel(selectedModel.family)} · {formatBytes(selectedModel.size_bytes)} ·{' '}
-                {selectedModel.name}
-              </p>
+              <>
+                <p className={styles.modelMeta}>
+                  <span className={styles.badge}>{familyLabel(selectedModel.family)}</span>
+                  {selectedModel.recommended && (
+                    <span className={`${styles.badge} ${styles.badgeAccent}`}>Recomendado</span>
+                  )}
+                  <span>{formatBytes(selectedModel.size_bytes)}</span>
+                  <span className={styles.modelMetaName}>{selectedModel.name}</span>
+                </p>
+                {selectedModel.description && (
+                  <p className={styles.help}>
+                    {selectedModel.description}
+                    {selectedModel.license ? ` Licença: ${selectedModel.license}.` : ''}
+                  </p>
+                )}
+              </>
             )}
             {unsupportedModels.length > 0 && (
               <p className={styles.helpSubtle}>
@@ -373,6 +542,32 @@ export function Composer({
         )}
       </div>
 
+      {/* ---------------------------------------------------------------- estilo */}
+      <div className={styles.field}>
+        <div className={styles.labelRow}>
+          <label htmlFor="style" className={styles.label}>
+            Estilo
+          </label>
+          <span className={styles.labelHint}>sufixo em inglês aplicado pelo servidor</span>
+        </div>
+        <div className={styles.selectWrapper}>
+          <select
+            id="style"
+            className={styles.select}
+            value={form.style}
+            onChange={(event) => onChange({ style: event.target.value })}
+          >
+            {STYLE_OPTIONS.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
+        </div>
+        <p className={styles.help}>{selectedStyle.description}</p>
+      </div>
+
       {/* ---------------------------------------------------------------- prompt */}
       <div className={styles.field}>
         <div className={styles.labelRow}>
@@ -380,9 +575,10 @@ export function Composer({
             Prompt
           </label>
           <span
-            className={`${styles.counter} ${promptLength >= LIMITS.maxPromptLength ? styles.counterLimit : ''}`}
+            className={`${styles.counter} ${promptLength >= LIMITS.maxPromptLength || longPrompt ? styles.counterWarning : ''}`}
           >
-            {formatNumber(promptLength)} / {formatNumber(LIMITS.maxPromptLength)}
+            {formatNumber(promptLength)} / {formatNumber(LIMITS.maxPromptLength)} · ~
+            {estimateClipTokens(form.prompt)} tokens
           </span>
         </div>
         <textarea
@@ -394,10 +590,15 @@ export function Composer({
           onKeyDown={handlePromptKeyDown}
           rows={5}
           maxLength={LIMITS.maxPromptLength}
-          placeholder="Descreva a cena, o estilo, a iluminação e os detalhes que você imagina. Ex.: Crie um guerreiro medieval utilizando uma armadura dourada, segurando uma espada flamejante, em um cenário sombrio."
+          placeholder="Descreva em inglês a cena, o estilo, a iluminação e os detalhes. Ex.: medieval warrior wearing ornate golden armor, holding a flaming sword, dark atmospheric background, dramatic cinematic lighting, volumetric fog, highly detailed, sharp focus, fantasy concept art"
           aria-invalid={showPromptError}
-          aria-describedby={showPromptError ? 'prompt-error' : undefined}
+          aria-describedby={showPromptError ? 'prompt-error' : 'prompt-help'}
         />
+        <p id="prompt-help" className={longPrompt ? styles.warningText : styles.help}>
+          {longPrompt
+            ? `Prompt longo (~${estimateClipTokens(form.prompt)} tokens): o CLIP do SD 1.5 rende melhor até ~${LIMITS.clipTokenHint} tokens. Coloque o essencial no início.`
+            : `O CLIP do SD 1.5 entende melhor em inglês e com até ~${LIMITS.clipTokenHint} tokens.`}
+        </p>
         {showPromptError && (
           <p id="prompt-error" className={styles.error} role="alert">
             {errors.prompt}
@@ -414,17 +615,138 @@ export function Composer({
               type="button"
               className={styles.exampleChip}
               onClick={() => onChange({ prompt: example.prompt })}
-              title={example.prompt}
+              title={`${example.description}: ${example.prompt}`}
             >
               {example.label}
             </button>
           ))}
         </div>
+        <div className={styles.builderToggleRow}>
+          <button
+            type="button"
+            className={styles.linkButton}
+            onClick={() => setBuilderOpen((open) => !open)}
+            aria-expanded={builderOpen}
+          >
+            {builderOpen ? 'Fechar construtor de prompt' : 'Construtor de prompt (pt-BR → inglês)'}
+          </button>
+          <span className={styles.fieldHint}>Monta um prompt estruturado, offline.</span>
+        </div>
+        {builderOpen && (
+          <div className={styles.builder}>
+            <p className={styles.help}>
+              Preencha os campos em português; os termos gerados vão em inglês. Escreva o
+              assunto e os detalhes em inglês (ex.: <em>medieval warrior in golden armor</em>).
+            </p>
+            <label className={styles.builderField}>
+              <span>Assunto e aparência</span>
+              <input
+                type="text"
+                value={builder.subject}
+                onChange={(event) =>
+                  setBuilder((current) => ({ ...current, subject: event.target.value }))
+                }
+                placeholder="Ex.: medieval warrior wearing ornate golden armor"
+              />
+            </label>
+            <label className={styles.builderField}>
+              <span>Ação, pose ou detalhes</span>
+              <input
+                type="text"
+                value={builder.details}
+                onChange={(event) =>
+                  setBuilder((current) => ({ ...current, details: event.target.value }))
+                }
+                placeholder="Ex.: holding a flaming sword, determined expression"
+              />
+            </label>
+            <label className={styles.builderField}>
+              <span>Cenário e fundo</span>
+              <input
+                type="text"
+                value={builder.setting}
+                onChange={(event) =>
+                  setBuilder((current) => ({ ...current, setting: event.target.value }))
+                }
+                placeholder="Ex.: dark atmospheric background, ancient ruins"
+              />
+            </label>
+            <div className={styles.twoColumns}>
+              <label className={styles.builderField}>
+                <span>Iluminação e clima</span>
+                <select
+                  value={builder.lighting}
+                  onChange={(event) =>
+                    setBuilder((current) => ({ ...current, lighting: event.target.value }))
+                  }
+                >
+                  {BUILDER_LIGHTING.map(([value, label]) => (
+                    <option key={value || 'auto'} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={styles.builderField}>
+                <span>Câmera / lente</span>
+                <select
+                  value={builder.camera}
+                  onChange={(event) =>
+                    setBuilder((current) => ({ ...current, camera: event.target.value }))
+                  }
+                >
+                  {BUILDER_CAMERA.map(([value, label]) => (
+                    <option key={value || 'auto'} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className={styles.builderField}>
+              <span>Acabamento e qualidade</span>
+              <select
+                value={builder.finish}
+                onChange={(event) =>
+                  setBuilder((current) => ({ ...current, finish: event.target.value }))
+                }
+              >
+                {BUILDER_FINISH.map(([value, label]) => (
+                  <option key={value || 'auto'} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {builderPreview && (
+              <p className={styles.builderPreview}>
+                <span>Prévia:</span> {builderPreview}
+              </p>
+            )}
+            <div className={styles.builderActions}>
+              <button
+                type="button"
+                className={styles.primarySmall}
+                onClick={applyBuilder}
+                disabled={!builderPreview}
+              >
+                Aplicar ao prompt
+              </button>
+              <button
+                type="button"
+                className={styles.linkButton}
+                onClick={() => setBuilder(EMPTY_BUILDER)}
+              >
+                Limpar campos
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ---------------------------------------------------------------- resolução */}
       <fieldset className={styles.fieldset}>
-        <legend className={styles.label}>Resolução</legend>
+        <legend className={styles.label}>Resolução base</legend>
         <div className={styles.resolutionGrid}>
           {RESOLUTION_PRESETS.map((preset) => {
             const selected = form.resolutionId === preset.id;
@@ -539,11 +861,57 @@ export function Composer({
             )}
           </div>
         )}
+        {!isCustom && hasSizeError && errors.size && (
+          <p id="size-error" className={styles.error} role="alert">
+            {errors.size}
+          </p>
+        )}
         <p className={styles.help}>
           Dimensões entre {LIMITS.minDimension} e {LIMITS.maxDimension} px, múltiplas de{' '}
-          {LIMITS.dimensionStep}. Limite de 1 megapixel para manter a geração estável em GPUs de
-          6 GB.
+          {LIMITS.dimensionStep}. O SD 1.5 rende melhor perto de 512–768 px; use o Hires fix para
+          ampliar com mais detalhe.
         </p>
+      </fieldset>
+
+      {/* ---------------------------------------------------------------- qualidade */}
+      <fieldset className={styles.fieldset}>
+        <legend className={styles.label}>Qualidade</legend>
+        <div className={styles.qualityGrid}>
+          {QUALITY_PRESETS.map((preset) => {
+            const selected = qualityPreset === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={styles.qualityCard}
+                aria-pressed={selected}
+                onClick={() => handleQualityPreset(preset.id)}
+                title={`${preset.label}: ${preset.description}`}
+              >
+                <span className={styles.qualityName}>{preset.label}</span>
+                <span className={styles.qualityDesc}>{preset.description}</span>
+              </button>
+            );
+          })}
+        </div>
+        <p className={styles.qualitySummary}>
+          Difusão: <strong>{plan.diffusionWidth} × {plan.diffusionHeight}</strong> px → Saída:{' '}
+          <strong>{plan.outputWidth} × {plan.outputHeight}</strong> px
+          {form.hiresFix && ` · Hires ${formatScale(form.hiresScale)}`}
+          {form.upscaleFactor > 0 &&
+            ` · Upscale ${form.upscaleFactor}×${form.upscaler ? ` (${form.upscaler})` : defaultUpscaler ? ` (${defaultUpscaler})` : ''}`}
+        </p>
+        {form.upscaleFactor > 0 && !hasUpscaler && (
+          <p className={styles.warningText}>
+            Nenhum modelo de upscale instalado. Rode <code>./scripts/download_models.sh</code>{' '}
+            ou desative o upscale.
+          </p>
+        )}
+        {errors.hires && (
+          <p className={styles.error} role="alert">
+            {errors.hires}
+          </p>
+        )}
       </fieldset>
 
       {/* ---------------------------------------------------------------- quantidade */}
@@ -578,7 +946,7 @@ export function Composer({
           <p className={styles.inlineHelp}>
             {form.count === 1
               ? 'Uma imagem por geração.'
-              : `${form.count} imagens em sequência, com seeds consecutivas.`}
+              : `${form.count} imagens em sequência, com seeds consecutivas (variações).`}
           </p>
         </div>
       </div>
@@ -631,7 +999,7 @@ export function Composer({
                   onChange={(event) => onChange({ negativePrompt: event.target.value })}
                   rows={3}
                   maxLength={LIMITS.maxNegativePromptLength}
-                  placeholder="O que deve ser evitado? Ex.: baixa qualidade, borrado, deformado, texto, marca d’água"
+                  placeholder="O que deve ser evitado? Ex.: low quality, blurry, bad anatomy, watermark"
                   aria-invalid={showNegativeError}
                 />
                 {showNegativeError && (
@@ -640,16 +1008,30 @@ export function Composer({
                   </p>
                 )}
                 <div className={styles.fieldFooter}>
-                  <span className={styles.help}>Ajuda a afastar elementos indesejados.</span>
-                  {!form.negativePrompt && (
-                    <button
-                      type="button"
-                      className={styles.linkButton}
-                      onClick={() => onChange({ negativePrompt: DEFAULT_NEGATIVE_PROMPT })}
-                    >
-                      Usar sugestão
-                    </button>
-                  )}
+                  <span className={styles.help}>
+                    Em inglês ajuda mais. O estilo escolhido adiciona termos extras
+                    automaticamente.
+                  </span>
+                  <span className={styles.inlineActions}>
+                    {form.negativePrompt && (
+                      <button
+                        type="button"
+                        className={styles.linkButton}
+                        onClick={() => onChange({ negativePrompt: '' })}
+                      >
+                        Limpar
+                      </button>
+                    )}
+                    {form.negativePrompt !== DEFAULT_NEGATIVE_PROMPT && (
+                      <button
+                        type="button"
+                        className={styles.linkButton}
+                        onClick={() => onChange({ negativePrompt: DEFAULT_NEGATIVE_PROMPT })}
+                      >
+                        Usar sugestão
+                      </button>
+                    )}
+                  </span>
                 </div>
               </div>
 
@@ -709,6 +1091,392 @@ export function Composer({
                   </div>
                   <p className={styles.help}>Obediência ao prompt. 6 a 8 costuma funcionar bem.</p>
                 </div>
+              </div>
+
+              <div className={styles.twoColumns}>
+                <div className={styles.field}>
+                  <label htmlFor="sampler" className={styles.label}>
+                    Amostrador
+                  </label>
+                  <div className={styles.selectWrapper}>
+                    <select
+                      id="sampler"
+                      className={styles.select}
+                      value={form.sampler}
+                      onChange={(event) => onChange({ sampler: event.target.value })}
+                    >
+                      {SAMPLER_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
+                  </div>
+                </div>
+                <div className={styles.field}>
+                  <label htmlFor="scheduler" className={styles.label}>
+                    Agendador
+                  </label>
+                  <div className={styles.selectWrapper}>
+                    <select
+                      id="scheduler"
+                      className={styles.select}
+                      value={form.scheduler}
+                      onChange={(event) => onChange({ scheduler: event.target.value })}
+                    >
+                      {SCHEDULER_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
+                  </div>
+                </div>
+              </div>
+              {errors.sampling && (
+                <p className={styles.error} role="alert">
+                  {errors.sampling}
+                </p>
+              )}
+
+              <div className={styles.twoColumns}>
+                <div className={styles.field}>
+                  <label htmlFor="clip-skip" className={styles.label}>
+                    Clip Skip
+                  </label>
+                  <div className={styles.selectWrapper}>
+                    <select
+                      id="clip-skip"
+                      className={styles.select}
+                      value={form.clipSkip}
+                      onChange={(event) => onChange({ clipSkip: Number(event.target.value) })}
+                    >
+                      {Array.from(
+                        { length: LIMITS.maxClipSkip - LIMITS.minClipSkip + 1 },
+                        (_, index) => LIMITS.minClipSkip + index,
+                      ).map((value) => (
+                        <option key={value} value={value}>
+                          {value}
+                          {value === 1 ? ' (padrão)' : value === 2 ? ' (anime/ilustração)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
+                  </div>
+                </div>
+                <div className={styles.field}>
+                  <label htmlFor="vae" className={styles.label}>
+                    VAE
+                  </label>
+                  <div className={styles.selectWrapper}>
+                    <select
+                      id="vae"
+                      className={styles.select}
+                      value={form.vae}
+                      onChange={(event) => onChange({ vae: event.target.value })}
+                    >
+                      <option value="auto">
+                        Automático{defaultVae ? ` (${defaultVae})` : ' (embutido)'}
+                      </option>
+                      <option value={EMBEDDED_VAE}>Embutido no checkpoint</option>
+                      {vaes.map((asset) => (
+                        <option key={asset.name} value={asset.name}>
+                          {asset.display_name}
+                          {asset.recommended ? ' ★' : ''} · {asset.name}
+                        </option>
+                      ))}
+                      {!vaeKnown && (
+                        <option value={form.vae}>{form.vae} (não instalado)</option>
+                      )}
+                    </select>
+                    <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
+                  </div>
+                </div>
+              </div>
+              <p className={styles.helpSubtle}>
+                O VAE dedicado melhora cor e contraste. Clip Skip 2 costuma ajudar modelos de
+                anime/ilustração.
+              </p>
+
+              <div className={styles.subsection}>
+                <label className={styles.checkboxRow}>
+                  <input
+                    type="checkbox"
+                    checked={form.hiresFix}
+                    onChange={(event) => onChange({ hiresFix: event.target.checked })}
+                  />
+                  <span>
+                    <strong>Hires fix</strong>
+                    <span className={styles.help}>
+                      Segunda passada latente: gera na resolução nativa e refina ampliando.
+                    </span>
+                  </span>
+                </label>
+                {form.hiresFix && (
+                  <>
+                    <div className={styles.twoColumns}>
+                      <div className={styles.sliderField}>
+                        <div className={styles.labelRow}>
+                          <label htmlFor="hires-scale" className={styles.label}>
+                            Escala do Hires
+                          </label>
+                          <output htmlFor="hires-scale" className={styles.valuePill}>
+                            {formatScale(form.hiresScale)}
+                          </output>
+                        </div>
+                        <input
+                          id="hires-scale"
+                          type="range"
+                          min={LIMITS.minHiresScale}
+                          max={LIMITS.maxHiresScale}
+                          step={0.05}
+                          value={form.hiresScale}
+                          onChange={(event) =>
+                            onChange({ hiresScale: Number(event.target.value) })
+                          }
+                          className={styles.slider}
+                          style={{ '--fill': hiresScaleFill } as CSSProperties}
+                        />
+                        <div className={styles.rangeLabels}>
+                          <span>{LIMITS.minHiresScale}×</span>
+                          <span>{LIMITS.maxHiresScale}×</span>
+                        </div>
+                      </div>
+                      <div className={styles.sliderField}>
+                        <div className={styles.labelRow}>
+                          <label htmlFor="hires-denoise" className={styles.label}>
+                            Denoise do refino
+                          </label>
+                          <output htmlFor="hires-denoise" className={styles.valuePill}>
+                            {form.hiresDenoise.toLocaleString('pt-BR', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                          </output>
+                        </div>
+                        <input
+                          id="hires-denoise"
+                          type="range"
+                          min={LIMITS.minHiresDenoise}
+                          max={LIMITS.maxHiresDenoise}
+                          step={0.05}
+                          value={form.hiresDenoise}
+                          onChange={(event) =>
+                            onChange({ hiresDenoise: Number(event.target.value) })
+                          }
+                          className={styles.slider}
+                          style={{ '--fill': hiresDenoiseFill } as CSSProperties}
+                        />
+                        <div className={styles.rangeLabels}>
+                          <span>{LIMITS.minHiresDenoise}</span>
+                          <span>{LIMITS.maxHiresDenoise}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className={styles.compactField}>
+                      <label htmlFor="hires-steps" className={styles.label}>
+                        Passos do refino
+                      </label>
+                      <input
+                        id="hires-steps"
+                        type="number"
+                        min={LIMITS.minSteps}
+                        max={LIMITS.maxSteps}
+                        step={1}
+                        value={form.hiresSteps}
+                        onChange={(event) =>
+                          onChange({
+                            hiresSteps: Math.min(
+                              LIMITS.maxSteps,
+                              Math.max(
+                                LIMITS.minSteps,
+                                Number.isFinite(Number(event.target.value))
+                                  ? Math.round(Number(event.target.value))
+                                  : LIMITS.defaultHiresSteps,
+                              ),
+                            ),
+                          })
+                        }
+                        className={styles.numberInput}
+                      />
+                      <span className={styles.help}>Recomendado: 12 a 20.</span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className={styles.subsection}>
+                <div className={styles.twoColumns}>
+                  <div className={styles.field}>
+                    <label htmlFor="upscale-factor" className={styles.label}>
+                      Upscale com modelo
+                    </label>
+                    <div className={styles.selectWrapper}>
+                      <select
+                        id="upscale-factor"
+                        className={styles.select}
+                        value={form.upscaleFactor}
+                        onChange={(event) => {
+                          const factor = Number(event.target.value);
+                          onChange({
+                            upscaleFactor: factor,
+                            upscaler: factor > 0 ? form.upscaler : '',
+                          });
+                        }}
+                      >
+                        <option value={0}>Desligado</option>
+                        <option value={2} disabled={!hasUpscaler}>
+                          2× (Real-ESRGAN)
+                        </option>
+                        <option value={4} disabled={!hasUpscaler}>
+                          4× (Real-ESRGAN)
+                        </option>
+                      </select>
+                      <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
+                    </div>
+                  </div>
+                  {form.upscaleFactor > 0 && (
+                    <div className={styles.field}>
+                      <label htmlFor="upscaler" className={styles.label}>
+                        Modelo de upscale
+                      </label>
+                      <div className={styles.selectWrapper}>
+                        <select
+                          id="upscaler"
+                          className={styles.select}
+                          value={form.upscaler}
+                          onChange={(event) => onChange({ upscaler: event.target.value })}
+                        >
+                          <option value="">
+                            Automático{defaultUpscaler ? ` (${defaultUpscaler})` : ''}
+                          </option>
+                          {upscalers.map((asset) => (
+                            <option key={asset.name} value={asset.name}>
+                              {asset.display_name}
+                              {asset.recommended ? ' ★' : ''} · {asset.name}
+                            </option>
+                          ))}
+                          {!upscalerKnown && (
+                            <option value={form.upscaler}>
+                              {form.upscaler} (não instalado)
+                            </option>
+                          )}
+                        </select>
+                        <ChevronDownIcon width={18} height={18} className={styles.selectChevron} />
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <p className={styles.help}>
+                  O upscale roda após o Hires e reduz para a saída final dentro de 2048 px e
+                  4 megapixels para caber em 6 GB.
+                </p>
+              </div>
+
+              <div className={styles.field}>
+                <div className={styles.labelRow}>
+                  <span className={styles.label}>LoRAs</span>
+                  <span className={styles.labelHint}>
+                    {form.loras.length} de {LIMITS.maxLoras}
+                  </span>
+                </div>
+                {loras.length === 0 && (
+                  <p className={styles.help}>Nenhum LoRA instalado em models/loras.</p>
+                )}
+                {loras.length > 0 && (
+                  <>
+                    {form.loras.length > 0 && (
+                      <div className={styles.loraList}>
+                        {form.loras.map((lora, index) => {
+                          const asset = loras.find((item) => item.name === lora.name);
+                          return (
+                            <div key={lora.name} className={styles.loraRow}>
+                              <div className={styles.loraHead}>
+                                <span className={styles.loraName} title={lora.name}>
+                                  {asset?.display_name || lora.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  className={styles.iconButton}
+                                  onClick={() => removeLora(index)}
+                                  title="Remover LoRA"
+                                  aria-label={`Remover LoRA ${lora.name}`}
+                                >
+                                  <TrashIcon width={14} height={14} />
+                                </button>
+                              </div>
+                              <div className={styles.loraStrengths}>
+                                <label>
+                                  <span>Modelo</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={LIMITS.maxLoraStrength}
+                                    step={0.05}
+                                    value={lora.strengthModel}
+                                    onChange={(event) =>
+                                      updateLora(index, {
+                                        strengthModel: clampLoraStrength(Number(event.target.value)),
+                                      })
+                                    }
+                                  />
+                                </label>
+                                <label>
+                                  <span>CLIP</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={LIMITS.maxLoraStrength}
+                                    step={0.05}
+                                    value={lora.strengthClip}
+                                    onChange={(event) =>
+                                      updateLora(index, {
+                                        strengthClip: clampLoraStrength(Number(event.target.value)),
+                                      })
+                                    }
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {form.loras.length < LIMITS.maxLoras && availableLoras.length > 0 && (
+                      <div className={styles.selectWrapper}>
+                        <select
+                          id="add-lora"
+                          className={styles.select}
+                          value=""
+                          onChange={(event) => addLora(event.target.value)}
+                          aria-label="Adicionar LoRA"
+                        >
+                          <option value="">Adicionar LoRA…</option>
+                          {availableLoras.map((asset) => (
+                            <option key={asset.name} value={asset.name}>
+                              {asset.display_name} · {asset.name}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDownIcon
+                          width={18}
+                          height={18}
+                          className={styles.selectChevron}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+                {errors.loras && (
+                  <p className={styles.error} role="alert">
+                    {errors.loras}
+                  </p>
+                )}
+                <p className={styles.helpSubtle}>
+                  Forças entre 0 e 1,5. Evite combinar vários LoRAs fortes para não saturar.
+                </p>
               </div>
 
               <div className={styles.seedField}>
@@ -820,7 +1588,8 @@ export function Composer({
 
       <p className={styles.roadmap}>
         <InfoIcon width={14} height={14} aria-hidden="true" />
-        Em breve: img2img, inpainting, ControlNet, LoRAs e upscaling.
+        Dica: mantenha prompts em inglês, use seed fixa para comparar e experimente os presets de
+        estilo e qualidade. Em breve: img2img, inpainting e ControlNet.
       </p>
     </form>
   );

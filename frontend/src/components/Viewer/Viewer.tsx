@@ -1,14 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { GenerationOut, ImageOut } from '../../types';
-import {
-  formatBytes,
-  formatClock,
-  formatDateTime,
-  formatPercent,
-  samplerLabel,
-  shortModelName,
-  truncate,
-} from '../../lib/format';
+import { formatClock, formatPercent, truncate } from '../../lib/format';
+import { imageMetaItems } from '../../lib/metadata';
 import {
   DownloadIcon,
   ExpandIcon,
@@ -76,11 +69,12 @@ function ActiveView({ job, cancelling, onCancel }: ActiveViewProps) {
     : preparing
       ? 'Preparando a geração…'
       : 'Sua imagem está tomando forma';
+  const outputLabel = `${job.output_width ?? job.width} × ${job.output_height ?? job.height}`;
   const description = isQueued
     ? `Posição ${job.queue_position ?? '—'} na fila. A geração começa assim que a GPU estiver livre.`
     : preparing
       ? 'Carregando o modelo e iniciando os primeiros passos. A primeira geração pode levar alguns segundos a mais.'
-      : `${job.count === 1 ? 'Uma imagem' : `${job.count} imagens`} de ${job.width} × ${job.height}, com ${job.steps} passos cada.`;
+      : `${job.count === 1 ? 'Uma imagem' : `${job.count} imagens`} de ${outputLabel}, com ${totalSteps} passos no total.${job.hires_fix ? ' Inclui segunda passada (Hires fix).' : ''}`;
 
   const stats = isQueued
     ? [
@@ -105,7 +99,8 @@ function ActiveView({ job, cancelling, onCancel }: ActiveViewProps) {
           {isQueued ? 'Na fila' : preparing ? 'Preparando' : 'Gerando agora'}
         </span>
         <span className={styles.progressMeta}>
-          {job.width} × {job.height} · {job.steps} passos · CFG {formatCfg(job.cfg)}
+          {job.output_width ?? job.width} × {job.output_height ?? job.height} · {job.total_steps || job.steps}{' '}
+          passos · CFG {formatCfg(job.cfg)}
         </span>
       </div>
 
@@ -178,23 +173,7 @@ function ImageView({ image, onReuse, onDelete, onOpenLightbox }: ImageViewProps)
   const [retryToken, setRetryToken] = useState(0);
   const failed = failedImageId === image.id;
 
-  const metaItems: Array<{ label: string; value: string; title?: string }> = [
-    {
-      label: 'Modelo',
-      value: shortModelName(image.model),
-      title: image.model,
-    },
-    { label: 'Resolução', value: `${image.width} × ${image.height}` },
-    { label: 'Seed', value: `#${image.seed}` },
-    { label: 'Passos', value: String(image.steps) },
-    { label: 'CFG', value: formatCfg(image.cfg) },
-    {
-      label: 'Amostrador',
-      value: samplerLabel(image.sampler, image.scheduler),
-    },
-    { label: 'Criada em', value: formatDateTime(image.created_at) },
-    { label: 'Arquivo', value: formatBytes(image.file_size) },
-  ];
+  const metaItems = imageMetaItems(image);
 
   return (
     <div className={styles.result}>

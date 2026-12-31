@@ -1,5 +1,5 @@
 import type { GenerationStatus } from '../types';
-import { FAMILY_LABELS } from './constants';
+import { FAMILY_LABELS, STYLE_OPTIONS } from './constants';
 
 const dateTimeFormatter = new Intl.DateTimeFormat('pt-BR', {
   dateStyle: 'short',
@@ -142,15 +142,35 @@ export function formatCfgValue(value: number): string {
   return value.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
 }
 
+const SAMPLER_LABELS: Record<string, string> = {
+  dpmpp_2m: 'DPM++ 2M',
+  dpmpp_2m_sde: 'DPM++ 2M SDE',
+  dpmpp_3m_sde: 'DPM++ 3M SDE',
+  euler: 'Euler',
+  euler_ancestral: 'Euler ancestral',
+  heun: 'Heun',
+};
+
+const SCHEDULER_LABELS: Record<string, string> = {
+  karras: 'Karras',
+  normal: 'Normal',
+  exponential: 'Exponential',
+  sgm_uniform: 'SGM Uniform',
+  simple: 'Simple',
+};
+
 export function samplerLabel(sampler: string, scheduler: string): string {
-  const prettySampler =
-    sampler === 'dpmpp_2m'
-      ? 'DPM++ 2M'
-      : sampler === 'euler'
-        ? 'Euler'
-        : sampler === 'euler_ancestral'
-          ? 'Euler ancestral'
-          : sampler;
-  const prettyScheduler = scheduler === 'karras' ? 'Karras' : scheduler;
+  const prettySampler = SAMPLER_LABELS[sampler] ?? sampler;
+  const prettyScheduler = SCHEDULER_LABELS[scheduler] ?? scheduler;
   return `${prettySampler} · ${prettyScheduler}`;
+}
+
+export function styleLabel(style: string): string {
+  return STYLE_OPTIONS.find((item) => item.id === style)?.label ?? style;
+}
+
+export function vaeLabel(vae: string): string {
+  if (!vae || vae === 'embedded') return 'Embutido no checkpoint';
+  if (vae === 'auto') return 'Automático';
+  return shortModelName(vae);
 }

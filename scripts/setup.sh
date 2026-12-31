@@ -31,7 +31,7 @@ Backend e frontend preparados.
 
 Próximos passos (se ainda não fez):
   ./scripts/install_engine.sh   # instala ComfyUI v0.50.0 + PyTorch cu130 em engine/venv
-  ./scripts/download_model.sh   # baixa o checkpoint SD 1.5 (~4 GB)
+  ./scripts/download_models.sh  # modelos recomendados + VAE + upscaler (SHA-256)
 
 Depois inicie tudo com:
   ./scripts/start.sh            # sobe ComfyUI + backend em http://127.0.0.1:8000

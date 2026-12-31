@@ -15,6 +15,10 @@ class ConflictError(ShadowError):
     """Operação inválida para o estado atual do recurso (HTTP 409)."""
 
 
+class InvalidParameterError(ShadowError):
+    """Combinação de parâmetros inválida para o motor (HTTP 422)."""
+
+
 class ModelNotInstalledError(ShadowError):
     """Nenhum checkpoint disponível na pasta de modelos (HTTP 503)."""
 
@@ -25,6 +29,14 @@ class UnknownModelError(ShadowError):
 
 class UnsupportedModelError(ShadowError):
     """Família de modelo ainda não suportada pelos workflows atuais (HTTP 422)."""
+
+
+class UnknownAssetError(ShadowError):
+    """VAE, upscaler ou LoRA solicitado não existe na pasta do ComfyUI (HTTP 422)."""
+
+
+class AssetNotInstalledError(ShadowError):
+    """Recurso opcional solicitado não está instalado (HTTP 422)."""
 
 
 class EngineError(ShadowError):

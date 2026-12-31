@@ -25,7 +25,7 @@ logs/
 data/
 
 # ComfyUI, ambiente do motor e checkpoints baixados
-engine/
+/engine/
 
 # Editores / SO
 .vscode/

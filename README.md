@@ -4,22 +4,23 @@ Aplicação web **100% local** para geração de imagens com Inteligência Artif
 
 Depois de instalado, o uso é totalmente offline: não há fontes, CDNs, telemetria ou chamadas externas.
 
-## Recursos da versão 1
+## Recursos
 
-- Prompt positivo e prompt negativo (até 2.000 caracteres cada)
-- Resoluções predefinidas (quadrado, retrato, paisagem e variações HD) e resolução personalizada
-- 1 a 4 imagens por geração, com seed aleatória (`-1`) ou fixa (reprodutível)
-- Passos (1–60), CFG (1–20), seleção de modelo e amostragem padrão `DPM++ 2M · Karras`
-- Configurações avançadas em seção recolhível; escolhas do formulário salvas no navegador
-- Progresso em tempo real por WebSocket (etapa, imagem atual, porcentagem, tempo)
-- Visualizador principal com metadados, download do arquivo original e **Reutilizar parâmetros**
-- Galeria em grade + histórico de gerações, paginação, exclusão com confirmação e lightbox com navegação por teclado
-- Fila com um único worker (uma GPU), cancelamento de gerações na fila ou em andamento e recuperação após reinício do servidor
-- Catálogo de modelos por leitura de pastas, com detecção de família e bloqueio explícito de famílias ainda não suportadas
-- Miniaturas WebP leves preservando o arquivo original em PNG/JPEG/WEBP
-- Estados de motor offline/online, reconexão automática do WebSocket e avisos em português
+- **Modelos curados com padrão melhor:** DreamShaper 8 (padrão), Realistic Vision V6.0 B1 e o checkpoint base SD 1.5 opcional, com descrição, tamanho, licença e marcação de recomendado no seletor
+- **Script de download com catálogo:** `./scripts/download_models.sh` baixa checkpoints, VAE e upscaler com verificação **SHA-256**, retomada de download e opções `--list`, `--only` e `--all`
+- **Prompts em inglês para o modelo, interface em pt-BR:** 4 exemplos estruturados em inglês, prompt negativo sugerido em inglês, aviso de janela útil do CLIP (~75 tokens) e construtor de prompt offline (rótulos e opções em pt-BR; o assunto e os detalhes livres devem ser digitados em inglês)
+- **Presets de estilo aplicados no servidor:** Automático, Fotografia realista, Fantasia épica, Ilustração digital, Cinematográfico, Anime e Retrato editorial, com sufixo de prompt e termos negativos extras
+- **Hires fix (segunda passada latente):** escala 1,2×–2×, denoise ajustável (0,2–0,8) e passos próprios; presets de qualidade **Rápida**, **Padrão** e **Máxima**
+- **VAE dedicado e Clip Skip:** `vae-ft-mse-840000-ema-pruned` detectado automaticamente (`auto`), opção de VAE embutido no checkpoint ou escolha manual; Clip Skip de 1 a 4
+- **Amostragem configurável:** amostradores `DPM++ 2M`, `DPM++ 2M SDE`, `DPM++ 3M SDE`, `Euler`, `Euler ancestral` e `Heun`; agendadores `Karras`, `Normal`, `Exponential`, `SGM Uniform` e `Simple`
+- **Upscale com Real-ESRGAN:** 2× ou 4× com `RealESRGAN_x4plus.pth` e redução final proporcional em Lanczos, respeitando teto de 2048 px / ~4,19 MP
+- **LoRAs:** 1 a 3 LoRAs SD 1.5 de `models/loras`, com forças separadas de modelo e CLIP (0–1,5)
+- **Progresso em tempo real por WebSocket**, incluindo soma das etapas do Hires fix e da geração base
+- **Metadados completos e reprodutibilidade:** modelo, VAE, Clip Skip, amostrador/agendador, estilo, prompts original e final, seed efetiva, dimensões base/difusão/saída, Hires, upscaler e LoRAs — exibidos no Viewer/Lightbox, reaproveitados por **Reutilizar** e embutidos no PNG baixado (`shadowgenerator` + `parameters`)
+- **Galeria, histórico, lightbox, fila com um worker, cancelamento, exclusão e recuperação após reinício**
+- **Catálogo dinâmico:** varredura de checkpoints, VAEs, upscalers e LoRAs; famílias não suportadas aparecem desabilitadas com explicação
 
-Recursos como img2img, inpainting/outpainting, ControlNet, IP-Adapter, LoRAs, upscaling, remoção de fundo, biblioteca de modelos com download, gerenciamento de workflows e preservação de identidade de personagem **não estão implementados nesta versão**, mas a arquitetura foi preparada para recebê-los — veja [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Ainda **não implementados**: img2img, inpainting/outpainting, ControlNet, IP-Adapter, tradução automática offline (Argos/LLM), FaceDetailer, remoção de fundo, perfis de identidade, tela de download dentro do app e SDXL/Flux. Veja [MELHORIAS.md](MELHORIAS.md) e [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Arquitetura em resumo
 
@@ -29,24 +30,26 @@ Navegador (React + TypeScript + Vite, servido pelo FastAPI em /)
         ▼
 Backend FastAPI
   ├─ Fila de gerações (1 worker)  ──► SQLite (gerações, imagens)
+  ├─ Estilos e plano de render    ──► backend/app/styles.py + quality.py
   ├─ Armazenamento local          ──► data/images + data/thumbnails
-  ├─ Catálogo de checkpoints      ──► engine/ComfyUI/models/checkpoints
+  ├─ Catálogo de assets           ──► models/{checkpoints,vae,upscale_models,loras}
   └─ ComfyClient (HTTP + WS)      ──► ComfyUI 127.0.0.1:8188
                                               │
-                                              └─ Stable Diffusion 1.5 (GPU NVIDIA)
+                                              └─ Workflow SD 1.5 (VAE, CLIP skip,
+                                                 LoRAs, Hires fix, upscale)
 ```
 
 - **Backend:** Python 3.12 em `backend/.venv` (gerenciado por `uv`), FastAPI, Pydantic, SQLAlchemy assíncrono + SQLite (WAL), `httpx`, WebSocket.
 - **Frontend:** React 19, TypeScript, Vite, CSS Modules; build estático em `frontend/dist`.
 - **Motor:** ComfyUI `v0.50.0` isolado em `engine/venv` (PyTorch `2.10.0+cu130`), sem alterar o Python global do sistema.
-- **Modelo inicial:** `v1-5-pruned-emaonly.safetensors` (Stable Diffusion 1.5, licença CreativeML OpenRAIL-M).
+- **Modelo padrão:** finetune curado preferido (`DreamShaper_8_pruned.safetensors`), seguido de `Realistic_Vision_V6.0_NV_B1_fp16.safetensors` e de qualquer outro SD 1.5 instalado. O base `v1-5-pruned-emaonly.safetensors` permanece disponível como comparação.
 
 ## Requisitos
 
 - Ubuntu 26.04.1 LTS (testado nesse ambiente) com driver NVIDIA funcionando (`nvidia-smi`)
-- GPU NVIDIA com 6 GB de VRAM (referência: GTX 1660 SUPER); o modelo padrão e os limites foram ajustados para ~6 GB
+- GPU NVIDIA com 6 GB de VRAM (referência: GTX 1660 SUPER); os limites padrão foram ajustados para essa GPU
 - `uv`, Node.js 22 LTS + npm, `git`, `curl` e `sha256sum`
-- Acesso à internet apenas durante a instalação (dependências, ComfyUI e checkpoint). O uso diário não precisa de internet.
+- Acesso à internet apenas durante a instalação (dependências, ComfyUI e modelos). O uso diário não precisa de internet.
 - O Python global do sistema (3.14) **não é modificado**: backend e motor usam ambientes próprios com Python 3.12 gerenciado pelo `uv`.
 
 ## Instalação rápida
@@ -56,8 +59,10 @@ Na raiz do repositório:
 ```bash
 ./scripts/setup.sh            # backend (uv sync) + frontend (npm install + build)
 ./scripts/install_engine.sh   # ComfyUI v0.50.0 + PyTorch cu130 em engine/venv
-./scripts/download_model.sh   # checkpoint SD 1.5 (~4 GB) com verificação SHA-256
+./scripts/download_models.sh  # DreamShaper 8, Realistic Vision V6.0, VAE MSE e Real-ESRGAN (~4,4 GB)
 ```
+
+Para incluir também o checkpoint base SD 1.5 (~4 GB) use `./scripts/download_models.sh --all`. Para baixar só itens específicos: `./scripts/download_models.sh --only dreamshaper,vae`. O script valida todos os arquivos com SHA-256 antes de movê-los para a pasta final.
 
 O passo a passo detalhado, incluindo instalação manual equivalente e solução de problemas, está em [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
@@ -84,38 +89,43 @@ Os logs e PIDs ficam em `.run/` (`comfyui.log`, `backend.log`, etc.). Se o front
 
 O Vite faz proxy de `/api` e `/ws` para o backend. Acesse **http://127.0.0.1:5173/**.
 
-### Execução manual (opcional)
-
-```bash
-# Terminal 1 — ComfyUI (sem --force-fp16)
-./scripts/start_engine.sh
-
-# Terminal 2 — backend servindo o frontend compilado
-cd backend && ./.venv/bin/python -m app
-```
-
 ## Como usar
 
-1. Escreva o prompt (por exemplo, *“Crie um guerreiro medieval utilizando uma armadura dourada, segurando uma espada flamejante, em um cenário sombrio.”*) ou clique em um exemplo.
-2. Escolha o modelo, a resolução e, se quiser, abra **Configurações avançadas** para prompt negativo, passos, CFG e seed.
-3. Clique em **Gerar imagem**. O progresso aparece na área de resultado e pode ser cancelado a qualquer momento.
-4. Ao concluir, a imagem aparece em **Sua criação** com metadados. Use **Baixar**, **Reutilizar parâmetros**, **Ver em tela cheia** ou **Excluir**.
-5. As imagens ficam na aba **Galeria** e as gerações (inclusive canceladas ou com falha) na aba **Histórico**. Clique em qualquer miniatura para selecionar/ver.
+1. Descreva a cena **em inglês** (o CLIP do SD 1.5 entende melhor) ou clique em um dos exemplos ou use o **construtor de prompt** (que monta uma estrutura em inglês a partir de campos e opções prontas).
+2. Escolha o **modelo** (DreamShaper 8 é o recomendado para uso geral), um **estilo**, a **resolução base** e o preset de **qualidade**:
+   - **Rápida:** sem segunda passada;
+   - **Padrão:** Hires fix 1,5×;
+   - **Máxima:** Hires fix 2× + upscale 2× com modelo.
+3. Opcionalmente abra **Configurações avançadas** para prompt negativo, passos, CFG, amostrador, agendador, Clip Skip, VAE, Hires fix detalhado, upscale e LoRAs.
+4. Use a quantidade **1–4** para gerar variações com seeds consecutivas a partir da seed base.
+5. Clique em **Gerar imagem**. O progresso aparece na área de resultado e pode ser cancelado a qualquer momento.
+6. Ao concluir, a imagem aparece em **Sua criação** com metadados completos. Use **Baixar** (PNG com metadados embutidos), **Reutilizar**, **Ver em tela cheia** ou **Excluir**.
+7. As imagens ficam na aba **Galeria** e as gerações (inclusive canceladas ou com falha) na aba **Histórico**.
 
-### Limites da versão 1 (espelhados no frontend e no backend)
+### Limites e padrões (espelhados no frontend e no backend)
 
 | Parâmetro | Limite / padrão |
 | --- | --- |
-| Prompt / prompt negativo | 1–2.000 caracteres / 0–2.000 |
-| Dimensões | 256–1.536 px, múltiplas de 8, máximo de 1.048.576 pixels (ex.: 1024×1024) |
-| Imagens por geração | 1–4 (padrão 1) |
+| Prompt / prompt negativo | 1–2.000 / 0–2.000 caracteres |
+| Dimensões base | 256–1.536 px, múltiplas de 8, máximo de 1.048.576 pixels (ex.: 1024×1024) |
+| Difusão após Hires fix | lado máximo 1.536 px e máximo de 1.800.000 pixels |
+| Saída final após upscale | lado máximo 2.048 px e máximo de 4.194.304 pixels |
+| Imagens por geração | 1–4 (padrão 1), seeds consecutivas a partir da seed base |
 | Seed | `-1` (aleatória) ou 0–4.294.967.295 |
-| Passos | 1–60 (padrão 25) |
+| Passos / passos do Hires | 1–60 (padrão 25) / 1–60 (padrão 15) |
 | CFG | 1–20 (padrão 7) |
+| Hires fix | escala 1,2–2,0 (padrão 1,5), denoise 0,2–0,8 (padrão 0,45), desligado por padrão na API |
+| Upscale | fator `0`, `2` ou `4`; modelo de `models/upscale_models` |
+| Clip Skip | 1–4 (padrão 1) |
+| VAE | `auto` (dedicado instalado ou embutido), `embedded` ou arquivo de `models/vae` |
+| LoRAs | 0–3 por geração; forças de modelo e CLIP entre 0 e 1,5 (padrão 0,8); nomes únicos |
+| Amostradores | `dpmpp_2m` (padrão), `dpmpp_2m_sde`, `dpmpp_3m_sde`, `euler`, `euler_ancestral`, `heun` |
+| Agendadores | `karras` (padrão), `normal`, `exponential`, `sgm_uniform`, `simple` |
+| Estilos | `none`, `realistic`, `fantasy`, `digital_art`, `cinematic`, `anime`, `editorial` |
 | Modelos suportados | família `sd15` (outras famílias aparecem desabilitadas com explicação) |
 | Modos | `txt2img` |
 
-Recomendação para 6 GB de VRAM: comece com **512×512** ou **768×768** e 20–25 passos; 1024×1024 funciona, porém é bem mais lento e mais próximo do limite de memória.
+> No frontend, o Hires fix vem ligado por padrão (preset **Padrão**). Na API, ele é opcional (`hires_fix: false` por padrão), mantendo compatibilidade com integrações existentes.
 
 ## Testes
 
@@ -126,7 +136,7 @@ Recomendação para 6 GB de VRAM: comece com **512×512** ou **768×768** e 20�
 O script executa:
 
 - Backend: `uv run ruff check app tests` e `uv run pytest -q` (testes usam um motor falso; não precisam de GPU nem do ComfyUI)
-- Frontend: `npm run typecheck` e `npm run test` (Vitest em ambiente Node para utilitários e reducer)
+- Frontend: `npm run typecheck` e `npm run test` (Vitest em ambiente Node para utilitários, plano de renderização, validação, metadados e reducer)
 
 ## Estrutura do repositório
 
@@ -134,29 +144,34 @@ O script executa:
 backend/                 API FastAPI, fila, motor ComfyUI, armazenamento e testes
   app/
     api/                 Rotas REST e WebSocket
-    engine/              Contrato Engine, cliente ComfyUI e registro de workflows
-    services/            Fila, eventos, catálogo de modelos, storage
+    engine/              Contrato Engine, cliente ComfyUI e workflows versionados
+    services/            Fila, eventos, catálogo de assets, storage
+    quality.py           Plano de renderização (Hires/upscale/limites)
+    styles.py            Presets de estilo (sufixo de prompt e negativo)
+    constants.py         Limites e padrões compartilhados
   tests/
 frontend/                React + TypeScript + Vite servido pelo backend
   src/
     components/          Header, Composer, Viewer, Gallery, Lightbox, Toasts...
     hooks/               useStudio + reducer, useSocket, useToasts
-    lib/                 Limites, validação, API, formatação e persistência do form
-scripts/                 setup, instalação do motor, modelo, execução, testes
+    lib/                 Limites, validação, form, metadados, formatação e API
+scripts/                 setup, instalação do motor, download de modelos, execução, testes
 docs/                    Arquitetura, API e instalação
 data/                    Banco SQLite e imagens do usuário (ignorado pelo git)
-engine/                  ComfyUI, venv e checkpoints (ignorado pelo git)
+engine/                  ComfyUI, venv e modelos (ignorado pelo git)
 ```
 
 ## Documentação
 
-- [docs/INSTALLATION.md](docs/INSTALLATION.md) — instalação detalhada, variáveis de ambiente, desempenho e solução de problemas
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — arquitetura interna e guia de extensão para os próximos recursos
+- [docs/INSTALLATION.md](docs/INSTALLATION.md) — instalação detalhada, catálogo de modelos, variáveis de ambiente, desempenho e solução de problemas
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — arquitetura interna, fluxo de geração e guia de extensão
 - [docs/API.md](docs/API.md) — referência REST, WebSocket, limites e exemplos com `curl`
+- [MELHORIAS.md](MELHORIAS.md) — plano de melhorias de qualidade e status de implementação
 - [PLAN.md](PLAN.md) — requisitos originais do projeto
 
 ## Privacidade e licenças
 
 - Prompts, imagens, banco e configurações permanecem somente neste computador (`data/` e `localStorage` do navegador).
 - O servidor escuta apenas em `127.0.0.1` por padrão e não possui autenticação; não o exponha diretamente à rede sem proteção adicional.
-- **ComfyUI** é software livre (licença GPL-3.0). **Stable Diffusion 1.5** é distribuído sob a licença CreativeML OpenRAIL-M; consulte os termos antes de usar imagens comercialmente.
+- **ComfyUI** é software livre (licença GPL-3.0). Os checkpoints SD 1.5 e o VAE usados pelo script (DreamShaper 8, Realistic Vision V6.0 B1, Stable Diffusion 1.5 base e VAE MSE 840000) são distribuídos sob **CreativeML OpenRAIL-M**; consulte os termos de cada modelo antes de usar imagens comercialmente.
+- **Real-ESRGAN** (`RealESRGAN_x4plus.pth`) é distribuído sob licença BSD-3-Clause. Verifique a licença de qualquer LoRA ou upscaler adicional que você instalar.

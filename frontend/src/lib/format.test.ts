@@ -16,7 +16,9 @@ import {
   samplerLabel,
   shortDeviceName,
   shortModelName,
+  styleLabel,
   truncate,
+  vaeLabel,
 } from './format';
 
 describe('formatBytes', () => {
@@ -152,9 +154,15 @@ describe('nomes e rótulos', () => {
 
   it('formata amostrador, CFG e estados', () => {
     expect(samplerLabel('dpmpp_2m', 'karras')).toBe('DPM++ 2M · Karras');
-    expect(samplerLabel('euler', 'normal')).toBe('Euler · normal');
+    expect(samplerLabel('euler', 'normal')).toBe('Euler · Normal');
     expect(formatCfgValue(7)).toBe('7');
     expect(formatCfgValue(7.5)).toBe('7,5');
+    expect(styleLabel('fantasy')).toBe('Fantasia épica');
+    expect(styleLabel('custom')).toBe('custom');
+    expect(vaeLabel('')).toBe('Embutido no checkpoint');
+    expect(vaeLabel('embedded')).toBe('Embutido no checkpoint');
+    expect(vaeLabel('auto')).toBe('Automático');
+    expect(vaeLabel('vae-ft-mse.safetensors')).toBe('vae-ft-mse');
     expect(isActiveStatus('queued')).toBe(true);
     expect(isActiveStatus('running')).toBe(true);
     expect(isActiveStatus('completed')).toBe(false);

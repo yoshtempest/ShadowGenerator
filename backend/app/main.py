@@ -15,11 +15,13 @@ from app.api import routes_generations, routes_images, routes_system, ws
 from app.config import Settings, get_settings
 from app.engine.base import Engine
 from app.exceptions import (
+    AssetNotInstalledError,
     ConflictError,
     EngineUnavailableError,
     ModelNotInstalledError,
     NotFoundError,
     ShadowError,
+    UnknownAssetError,
     UnknownModelError,
     UnsupportedModelError,
 )
@@ -35,7 +37,9 @@ def _status_for(exc: ShadowError) -> int:
         return 409
     if isinstance(exc, (ModelNotInstalledError, EngineUnavailableError)):
         return 503
-    if isinstance(exc, (UnknownModelError, UnsupportedModelError)):
+    if isinstance(
+        exc, (UnknownModelError, UnsupportedModelError, UnknownAssetError, AssetNotInstalledError)
+    ):
         return 422
     return 400
 

@@ -17,7 +17,7 @@ from app.constants import MAX_SEED
 from app.database import Database
 from app.db_models import Generation, Image, new_uuid, utcnow
 from app.domain import ACTIVE_STATUSES, GenerationStatus
-from app.engine.base import Engine, EngineHealth, GenerationSpec
+from app.engine.base import Engine, EngineHealth, GenerationSpec, LoraConfig
 from app.exceptions import (
     ConflictError,
     EngineError,
@@ -25,6 +25,7 @@ from app.exceptions import (
     NotFoundError,
     ShadowError,
 )
+from app.quality import compute_render_plan
 from app.schemas import (
     EngineStatusOut,
     GenerationOut,
@@ -36,6 +37,7 @@ from app.schemas import (
 from app.services.events import EventBus
 from app.services.models import ModelCatalog
 from app.services.storage import ImageStorage
+from app.styles import compose_negative_prompt, compose_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -170,12 +172,53 @@ class GenerationQueue:
 
     # ------------------------------------------------------------------ comandos
     async def enqueue(self, request: GenerationRequest, model: ModelInfoOut) -> GenerationOut:
+        style = request.style
+        final_prompt = compose_prompt(request.prompt, style)
+        final_negative = compose_negative_prompt(request.negative_prompt, style)
+        vae = self.catalog.resolve_vae(request.vae)
+        upscaler = (
+            self.catalog.resolve_upscaler(request.upscaler)
+            if request.upscale_factor > 0
+            else None
+        )
+        self.catalog.validate_loras([lora.name for lora in request.loras])
+        loras = [lora.model_dump() for lora in request.loras]
+        plan = compute_render_plan(
+            request.width,
+            request.height,
+            hires_fix=request.hires_fix,
+            hires_scale=request.hires_scale,
+            upscale_factor=request.upscale_factor,
+        )
+        per_image_steps = request.steps + (request.hires_steps if request.hires_fix else 0)
+        params = {
+            "style": style,
+            "original_prompt": request.prompt,
+            "original_negative_prompt": request.negative_prompt,
+            "clip_skip": request.clip_skip,
+            "vae": vae,
+            "hires_fix": request.hires_fix,
+            "hires_scale": request.hires_scale,
+            "hires_denoise": request.hires_denoise,
+            "hires_steps": request.hires_steps,
+            "upscale_factor": request.upscale_factor,
+            "upscaler": upscaler,
+            "loras": loras,
+            "render_plan": {
+                "base_width": plan.base_width,
+                "base_height": plan.base_height,
+                "diffusion_width": plan.diffusion_width,
+                "diffusion_height": plan.diffusion_height,
+                "output_width": plan.output_width,
+                "output_height": plan.output_height,
+            },
+        }
         async with self.db.session() as session:
             generation = Generation(
                 status=GenerationStatus.QUEUED,
                 mode=request.mode,
-                prompt=request.prompt,
-                negative_prompt=request.negative_prompt,
+                prompt=final_prompt,
+                negative_prompt=final_negative,
                 model=model.name,
                 width=request.width,
                 height=request.height,
@@ -183,13 +226,13 @@ class GenerationQueue:
                 seed=request.seed,
                 steps=request.steps,
                 cfg=request.cfg,
-                sampler=self.settings.default_sampler,
-                scheduler=self.settings.default_scheduler,
+                sampler=request.sampler,
+                scheduler=request.scheduler,
                 progress=0.0,
                 current_step=0,
-                total_steps=request.steps * request.count,
+                total_steps=per_image_steps * request.count,
                 current_image=0,
-                params={},
+                params=params,
             )
             session.add(generation)
             await session.commit()
@@ -353,12 +396,42 @@ class GenerationQueue:
                 if generation is None or generation.status != GenerationStatus.QUEUED:
                     return
                 try:
+                    params = generation.params if isinstance(generation.params, dict) else {}
+                    loras_raw = params.get("loras") if isinstance(params.get("loras"), list) else []
+                    lora_specs = tuple(
+                        LoraConfig(
+                            name=str(item.get("name", "")),
+                            strength_model=float(item.get("strength_model", 0.8)),
+                            strength_clip=float(item.get("strength_clip", 0.8)),
+                        )
+                        for item in loras_raw
+                        if isinstance(item, dict) and item.get("name")
+                    )
+                    hires_fix = bool(params.get("hires_fix", False))
+                    hires_scale = float(params.get("hires_scale", 1.5))
+                    hires_denoise = float(params.get("hires_denoise", 0.45))
+                    hires_steps = int(params.get("hires_steps", 15))
+                    clip_skip = int(params.get("clip_skip", 1))
+                    vae = str(params.get("vae", "embedded"))
+                    upscale_factor = int(params.get("upscale_factor", 0))
+                    upscaler_raw = params.get("upscaler")
+                    upscaler = str(upscaler_raw) if upscaler_raw else None
+                    plan = compute_render_plan(
+                        generation.width,
+                        generation.height,
+                        hires_fix=hires_fix,
+                        hires_scale=hires_scale,
+                        upscale_factor=upscale_factor,
+                    )
+                    per_image_steps = generation.steps + (hires_steps if hires_fix else 0)
+                    total_steps = per_image_steps * generation.count
+
                     generation.status = GenerationStatus.RUNNING
                     generation.started_at = utcnow()
                     generation.progress = 0.0
                     generation.current_step = 0
                     generation.current_image = 0
-                    generation.total_steps = generation.steps * generation.count
+                    generation.total_steps = total_steps
                     generation.error = None
                     await session.commit()
                     await self._publish_generation(session, generation)
@@ -393,6 +466,15 @@ class GenerationQueue:
                             seed=actual_seed,
                             sampler=generation.sampler,
                             scheduler=generation.scheduler,
+                            clip_skip=clip_skip,
+                            vae=vae,
+                            loras=lora_specs,
+                            hires_fix=hires_fix,
+                            hires_scale=hires_scale,
+                            hires_denoise=hires_denoise,
+                            hires_steps=hires_steps,
+                            upscale_factor=upscale_factor,
+                            upscaler=upscaler,
                         )
 
                         async def on_progress(
@@ -405,9 +487,10 @@ class GenerationQueue:
                                 ((current_position + fraction) / generation.count) * 100.0, 1
                             )
                             generation.current_image = current_position
-                            generation.total_steps = generation.steps * generation.count
-                            generation.current_step = current_position * generation.steps + min(
-                                step, generation.steps
+                            generation.total_steps = total_steps
+                            generation.current_step = min(
+                                total_steps,
+                                round((current_position + fraction) * per_image_steps),
                             )
                             await session.commit()
                             self.events.publish(
@@ -429,7 +512,53 @@ class GenerationQueue:
                             raise GenerationCancelledError("Geração cancelada pelo usuário.")
 
                         image_id = new_uuid()
-                        stored = await asyncio.to_thread(self.storage.save, image_id, result.data)
+                        png_meta = {
+                            "software": "ShadowGenerator",
+                            "workflow_version": result.meta.get("workflow_version"),
+                            "prompt": generation.prompt,
+                            "original_prompt": params.get(
+                                "original_prompt", generation.prompt
+                            ),
+                            "negative_prompt": generation.negative_prompt,
+                            "original_negative_prompt": params.get(
+                                "original_negative_prompt", generation.negative_prompt
+                            ),
+                            "model": generation.model,
+                            "seed": result.seed,
+                            "steps": generation.steps,
+                            "cfg": generation.cfg,
+                            "sampler": generation.sampler,
+                            "scheduler": generation.scheduler,
+                            "style": params.get("style", "none"),
+                            "clip_skip": clip_skip,
+                            "vae": vae,
+                            "hires_fix": hires_fix,
+                            "hires_scale": hires_scale,
+                            "hires_denoise": hires_denoise,
+                            "hires_steps": hires_steps,
+                            "upscale_factor": upscale_factor,
+                            "upscaler": upscaler,
+                            "loras": loras_raw,
+                            "base_width": generation.width,
+                            "base_height": generation.height,
+                            "diffusion_width": plan.diffusion_width,
+                            "diffusion_height": plan.diffusion_height,
+                            "output_width": plan.output_width,
+                            "output_height": plan.output_height,
+                            "width": plan.output_width,
+                            "height": plan.output_height,
+                        }
+                        stored = await asyncio.to_thread(
+                            self.storage.save, image_id, result.data, png_meta
+                        )
+                        image_meta = {
+                            **result.meta,
+                            "vae": vae,
+                            "clip_skip": clip_skip,
+                            "hires_fix": hires_fix,
+                            "upscale_factor": upscale_factor,
+                            "upscaler": upscaler,
+                        }
                         image = Image(
                             id=image_id,
                             generation_id=generation.id,
@@ -440,11 +569,12 @@ class GenerationQueue:
                             height=stored.height,
                             file_size=stored.file_size,
                             seed=result.seed,
-                            meta=result.meta,
+                            meta=image_meta,
                         )
                         generation.images.append(image)
                         generation.current_image = position + 1
-                        generation.current_step = (position + 1) * generation.steps
+                        generation.current_step = (position + 1) * per_image_steps
+                        generation.total_steps = total_steps
                         generation.progress = round(((position + 1) / generation.count) * 100.0, 1)
                         await session.commit()
                         image_out = ImageOut.from_db(image, generation)
@@ -456,7 +586,8 @@ class GenerationQueue:
                     generation.status = GenerationStatus.COMPLETED
                     generation.progress = 100.0
                     generation.current_image = generation.count
-                    generation.current_step = generation.total_steps
+                    generation.current_step = total_steps
+                    generation.total_steps = total_steps
                     generation.completed_at = utcnow()
                     generation.error = None
                     await session.commit()
