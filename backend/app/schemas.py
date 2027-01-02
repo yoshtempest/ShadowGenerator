@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +31,8 @@ from app.constants import (
     DIMENSION_STEP,
     EMBEDDED_VAE,
     MAX_CFG,
+    MAX_CHAT_MESSAGE_LENGTH,
+    MAX_CHAT_TITLE_LENGTH,
     MAX_CLIP_SKIP,
     MAX_DIFFUSION_DIMENSION,
     MAX_DIFFUSION_PIXELS,
@@ -62,7 +65,7 @@ from app.constants import (
     SUPPORTED_SCHEDULERS,
     UPSCALE_FACTORS,
 )
-from app.db_models import Generation, Image
+from app.db_models import ChatMessage, Conversation, Generation, Image
 from app.domain import GenerationStage, GenerationStatus, stage_label
 from app.quality import (
     ProfileLimits,
@@ -869,6 +872,186 @@ class ImageListOut(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class ChatGenerationOptions(BaseModel):
+    """Opções opcionais de geração usadas pelos turnos do chat criativo."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    negative_prompt: str = Field(default="", description="Prompt negativo para a cena.")
+    model: str | None = Field(default=None, description="Checkpoint a usar (padrão do estúdio).")
+    width: int = Field(default=DEFAULT_WIDTH, description="Largura base em pixels.")
+    height: int = Field(default=DEFAULT_HEIGHT, description="Altura base em pixels.")
+    count: int = Field(default=DEFAULT_COUNT, description="Quantidade de imagens (1 a 4).")
+    seed: int = Field(default=RANDOM_SEED, description="Seed base; -1 para aleatória.")
+    steps: int = Field(default=DEFAULT_STEPS, description="Número de etapas da primeira passada.")
+    cfg: float = Field(default=DEFAULT_CFG, description="Escala de orientação (CFG).")
+    mode: str = Field(default="txt2img", description="Modo de geração.")
+    sampler: str = Field(default=DEFAULT_SAMPLER, description="Amostrador do ComfyUI.")
+    scheduler: str = Field(default=DEFAULT_SCHEDULER, description="Agendador do ComfyUI.")
+    clip_skip: int = Field(
+        default=DEFAULT_CLIP_SKIP, description="Camadas finais do CLIP ignoradas."
+    )
+    style: str = Field(default="none", description="Preset de estilo aplicado no backend.")
+    vae: str = Field(default=AUTO_VAE, description="VAE automático, embutido ou específico.")
+    hires_fix: bool = Field(default=DEFAULT_HIRES_FIX, description="Ativa a segunda passada.")
+    hires_scale: float = Field(default=DEFAULT_HIRES_SCALE, description="Escala do Hires fix.")
+    hires_denoise: float = Field(default=DEFAULT_HIRES_DENOISE, description="Denoise do Hires fix.")
+    hires_steps: int = Field(default=DEFAULT_HIRES_STEPS, description="Passos do Hires fix.")
+    hires_mode: str = Field(default=DEFAULT_HIRES_MODE, description="Modo do Hires fix.")
+    detail_enhance: str = Field(default=DEFAULT_DETAIL_ENHANCE, description="Realce de detalhes.")
+    sharpen: bool = Field(default=False, description="Aplica nitidez sutil pós-geração.")
+    web_search: bool = Field(default=False, description="Pesquisa visual opcional na Tempest-AI.")
+    source_image_id: str | None = Field(default=None, description="Imagem base opcional.")
+    denoise: float = Field(default=DEFAULT_IMG2IMG_DENOISE, description="Denoise do img2img.")
+    upscale_factor: int = Field(default=DEFAULT_UPSCALE_FACTOR, description="Upscale opcional.")
+    upscaler: str | None = Field(default=None, description="Upscaler específico.")
+    loras: list[LoraRequest] = Field(default_factory=list, description="LoRAs em sequência.")
+
+
+class ChatConversationCreate(BaseModel):
+    """Criação opcional de uma nova conversa com título personalizado."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, description="Título da conversa (opcional).")
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            return None
+        if len(cleaned) > MAX_CHAT_TITLE_LENGTH:
+            raise ValueError(
+                f"O título do chat deve ter no máximo {MAX_CHAT_TITLE_LENGTH} caracteres."
+            )
+        return cleaned
+
+
+class ChatMessageCreate(BaseModel):
+    """Mensagem enviada pelo usuário ao bot local."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(description="Mensagem ou comando para o bot do chat.")
+    generation: ChatGenerationOptions | None = Field(
+        default=None, description="Parâmetros de geração aplicados quando o turno gerar imagem."
+    )
+
+    @field_validator("message")
+    @classmethod
+    def _validate_message(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("A mensagem não pode estar vazia.")
+        if len(cleaned) > MAX_CHAT_MESSAGE_LENGTH:
+            raise ValueError(
+                f"A mensagem deve ter no máximo {MAX_CHAT_MESSAGE_LENGTH} caracteres."
+            )
+        return cleaned
+
+
+class ChatMessageOut(BaseModel):
+    id: str
+    conversation_id: str
+    role: str
+    content: str
+    position: int
+    generation_id: str | None = None
+    generation: GenerationOut | None = None
+    meta: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+    @classmethod
+    def from_db(
+        cls,
+        message: ChatMessage,
+        *,
+        position_of: Callable[[str], int | None] | None = None,
+    ) -> ChatMessageOut:
+        generation_out: GenerationOut | None = None
+        if message.generation is not None:
+            queue_position = (
+                position_of(message.generation.id) if position_of is not None else None
+            )
+            generation_out = GenerationOut.from_db(message.generation, queue_position)
+        return cls(
+            id=message.id,
+            conversation_id=message.conversation_id,
+            role=message.role,
+            content=message.content,
+            position=message.position,
+            generation_id=message.generation_id,
+            generation=generation_out,
+            meta=message.meta if isinstance(message.meta, dict) else {},
+            created_at=message.created_at,
+        )
+
+
+class ChatConversationSummaryOut(BaseModel):
+    id: str
+    title: str
+    preview: str
+    message_count: int
+    current_prompt: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_db(cls, conversation: Conversation) -> ChatConversationSummaryOut:
+        state = conversation.state if isinstance(conversation.state, dict) else {}
+        current_prompt = state.get("current_prompt")
+        return cls(
+            id=conversation.id,
+            title=conversation.title,
+            preview=conversation.preview,
+            message_count=conversation.message_count,
+            current_prompt=current_prompt if isinstance(current_prompt, str) else "",
+            created_at=conversation.created_at,
+            updated_at=conversation.updated_at,
+        )
+
+
+class ChatConversationOut(ChatConversationSummaryOut):
+    state: dict[str, Any] = Field(default_factory=dict)
+    messages: list[ChatMessageOut] = Field(default_factory=list)
+
+    @classmethod
+    def from_db(
+        cls,
+        conversation: Conversation,
+        *,
+        position_of: Callable[[str], int | None] | None = None,
+    ) -> ChatConversationOut:
+        summary = ChatConversationSummaryOut.from_db(conversation)
+        state = conversation.state if isinstance(conversation.state, dict) else {}
+        messages = [
+            ChatMessageOut.from_db(message, position_of=position_of)
+            for message in sorted(conversation.messages, key=lambda item: item.position)
+        ]
+        return cls(
+            **summary.model_dump(),
+            state=state,
+            messages=messages,
+        )
+
+
+class ChatConversationListOut(BaseModel):
+    items: list[ChatConversationSummaryOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class ChatTurnOut(BaseModel):
+    conversation: ChatConversationOut
+    user_message: ChatMessageOut
+    assistant_message: ChatMessageOut
+    generation: GenerationOut | None = None
 
 
 class ModelInfoOut(BaseModel):

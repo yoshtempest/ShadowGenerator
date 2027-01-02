@@ -1,29 +1,47 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Chat } from './components/Chat/Chat';
 import { Composer } from './components/Composer/Composer';
 import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
 import { EngineBanner } from './components/EngineBanner/EngineBanner';
 import { Gallery } from './components/Gallery/Gallery';
-import { Header } from './components/Header/Header';
+import { Header, type AppView } from './components/Header/Header';
 import { Lightbox } from './components/Lightbox/Lightbox';
 import { Toasts } from './components/Toasts/Toasts';
 import { Viewer } from './components/Viewer/Viewer';
+import { useChat } from './hooks/useChat';
 import { useStudio } from './hooks/useStudio';
+import { chatOptionsFromRequest } from './lib/chat';
 import { DEFAULT_PROFILE_LIMITS, EXAMPLE_PROMPT, LIMITS } from './lib/constants';
 import {
   applyImageAsImg2Img,
   applyImageToForm,
+  buildGenerationRequest,
+  estimateGenerationCost,
   loadForm,
+  resolveDimensions,
   saveForm,
   type ComposerForm,
 } from './lib/form';
-import { formatDuration, truncate } from './lib/format';
-import type { GenerationOut, GenerationRequest, ImageOut, UpscaleImageRequest } from './types';
+import {
+  formatDuration,
+  friendlyModelName,
+  styleLabel,
+  truncate,
+} from './lib/format';
+import type {
+  ChatConversationSummaryOut,
+  GenerationOut,
+  GenerationRequest,
+  ImageOut,
+  UpscaleImageRequest,
+} from './types';
 import styles from './App.module.css';
 
 type ConfirmState =
   | { kind: 'delete-image'; image: ImageOut }
   | { kind: 'delete-generation'; generation: GenerationOut }
   | { kind: 'cancel-generation'; generation: GenerationOut }
+  | { kind: 'delete-conversation'; conversation: ChatConversationSummaryOut }
   | { kind: 'heavy-generation'; payload: GenerationRequest; estimatedSeconds: number };
 
 interface ConfirmContent {
@@ -60,6 +78,7 @@ export default function App() {
     loadMoreImages,
     loadMoreGenerations,
     submitGeneration,
+    registerGeneration,
     upscaleImageById,
     cancelGeneration,
     deleteImageById,
@@ -71,7 +90,13 @@ export default function App() {
   const [form, setForm] = useState<ComposerForm>(() => loadForm());
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
+  const [view, setView] = useState<AppView>('studio');
   const viewerRef = useRef<HTMLDivElement>(null);
+
+  const chat = useChat({
+    onGeneration: registerGeneration,
+    notify,
+  });
 
   // ---------------------------------------------------------------- formulário
   const updateForm = useCallback((patch: Partial<ComposerForm>) => {
@@ -140,6 +165,28 @@ export default function App() {
     },
     [revealViewerOnNarrowScreen, submitGeneration],
   );
+
+  const handleChatSend = useCallback(
+    async (message: string): Promise<boolean> => {
+      const request = buildGenerationRequest(form);
+      return chat.sendMessage(message, chatOptionsFromRequest(request));
+    },
+    [chat.sendMessage, form],
+  );
+
+  const handleNewChat = useCallback(() => {
+    chat.startNewChat();
+    setView('chat');
+  }, [chat.startNewChat]);
+
+  const handleAdjustChatInStudio = useCallback(() => {
+    const rawPrompt =
+      chat.activeConversation?.current_prompt ?? chat.activeConversation?.state?.current_prompt;
+    const contextPrompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : '';
+    if (contextPrompt) updateForm({ prompt: contextPrompt });
+    setView('studio');
+    scrollToComposer(true);
+  }, [chat.activeConversation, scrollToComposer, updateForm]);
 
   const handleUpscale = useCallback(
     (image: ImageOut, options: UpscaleImageRequest = {}) => {
@@ -253,6 +300,10 @@ export default function App() {
     setConfirm({ kind: 'cancel-generation', generation });
   }, []);
 
+  const requestDeleteConversation = useCallback((conversation: ChatConversationSummaryOut) => {
+    setConfirm({ kind: 'delete-conversation', conversation });
+  }, []);
+
   const handleConfirm = useCallback(async () => {
     if (!confirm || confirmLoading) return;
     setConfirmLoading(true);
@@ -285,6 +336,8 @@ export default function App() {
                 : `A geração e suas ${count} imagens foram removidas.`,
           );
         }
+      } else if (confirm.kind === 'delete-conversation') {
+        await chat.deleteConversationById(confirm.conversation.id);
       } else if (confirm.kind === 'heavy-generation') {
         const generation = await submitGeneration(confirm.payload);
         if (generation) revealViewerOnNarrowScreen();
@@ -297,6 +350,7 @@ export default function App() {
     }
   }, [
     cancelGeneration,
+    chat.deleteConversationById,
     confirm,
     confirmLoading,
     deleteGenerationById,
@@ -350,6 +404,21 @@ export default function App() {
         tone: 'danger',
       };
     }
+    if (confirm.kind === 'delete-conversation') {
+      return {
+        title: 'Excluir esta conversa?',
+        message: (
+          <p>
+            O histórico do chat <strong>“{truncate(confirm.conversation.title, 80)}”</strong>{' '}
+            será removido permanentemente. As imagens geradas continuam na galeria e no
+            histórico.
+          </p>
+        ),
+        confirmLabel: 'Excluir conversa',
+        cancelLabel: 'Manter conversa',
+        tone: 'danger',
+      };
+    }
     if (confirm.kind === 'heavy-generation') {
       return {
         title: 'Configuração pesada — continuar?',
@@ -385,6 +454,27 @@ export default function App() {
   const serverOnline = state.socketStatus === 'online';
   const engineOnline = state.engine?.online === true;
 
+  const chatSettingsSummary = useMemo(() => {
+    const limits = state.system?.limits ?? DEFAULT_PROFILE_LIMITS;
+    const { width, height } = resolveDimensions(form);
+    const selectedModel = state.models.find((model) => model.name === form.model);
+    const modelLabel = selectedModel
+      ? friendlyModelName(selectedModel)
+      : form.model || 'Modelo padrão';
+    const style = styleLabel(form.style);
+    const totalSteps = form.steps + (form.hiresFix ? form.hiresSteps : 0);
+    const estimate = estimateGenerationCost(form, limits).estimatedSeconds;
+    const parts = [
+      modelLabel,
+      `${width}×${height}`,
+      `${totalSteps} passos`,
+      form.count > 1 ? `${form.count} imagens` : null,
+      style !== 'Automático' ? style : null,
+      `~${formatDuration(estimate)}`,
+    ].filter(Boolean);
+    return parts.join(' · ');
+  }, [form, state.models, state.system?.limits]);
+
   return (
     <div className={styles.app}>
       <Header
@@ -392,6 +482,9 @@ export default function App() {
         socketStatus={state.socketStatus}
         queue={state.queue}
         checking={healthChecking}
+        view={view}
+        onViewChange={setView}
+        onNewChat={handleNewChat}
         onRefresh={handleRefreshStatus}
       />
 
@@ -404,85 +497,116 @@ export default function App() {
       />
 
       <main className={styles.main}>
-        <div className={styles.layout}>
-          <div className={styles.composerColumn}>
-            <Composer
-              form={form}
-              onChange={updateForm}
-              models={state.models}
-              defaultModel={state.defaultModel}
-              modelsLoaded={state.modelsLoaded}
-              modelsError={loadErrors.models}
-              modelsDir={state.modelsDir}
-              vaes={state.vaes}
-              upscalers={state.upscalers}
-              loras={state.loras}
-              embeddings={state.embeddings}
-              defaultVae={state.defaultVae}
-              defaultUpscaler={state.defaultUpscaler}
-              engineOnline={engineOnline}
-              serverOnline={serverOnline}
-              activeJob={state.activeJob}
-              submitting={submitting}
-              limits={state.system?.limits ?? DEFAULT_PROFILE_LIMITS}
-              tempest={state.tempest}
-              onGenerate={handleGenerate}
-              onRefreshModels={refreshModels}
-            />
-          </div>
-
-          <div className={styles.viewerColumn} ref={viewerRef} id="viewer-panel">
-            <Viewer
-              activeJob={state.activeJob}
-              selectedImage={state.selectedImage}
-              cancelling={cancelling}
-              canUpscale={
-                serverOnline && engineOnline && !state.activeJob && state.upscalers.length > 0
-              }
-              upscaling={submitting}
-              onCancel={() => {
-                if (state.activeJob) requestCancelGeneration(state.activeJob);
-              }}
-              onReuse={handleReuse}
-              onImg2Img={handleImg2Img}
-              onUpscale={handleUpscale}
-              onDelete={requestDeleteImage}
-              onOpenLightbox={openLightbox}
-              onUseExample={handleUseExample}
-            />
-          </div>
-        </div>
-
-        <Gallery
-          images={state.images}
-          imagesTotal={state.imagesTotal}
-          imagesLoaded={state.imagesLoaded}
-          imagesError={loadErrors.images}
-          loadingMoreImages={loadingMoreImages}
-          onLoadMoreImages={() => void loadMoreImages()}
-          onRetryImages={() => {
-            void refreshAll();
-          }}
-          selectedImageId={state.selectedImage?.id ?? null}
-          onSelectImage={handleSelectImage}
-          onOpenLightbox={openLightbox}
-          onDeleteImage={requestDeleteImage}
+        {view === 'chat' ? (
+        <Chat
+          conversations={chat.conversations}
+          conversationsLoaded={chat.conversationsLoaded}
+          conversationsError={chat.conversationsError}
+          activeId={chat.activeId}
+          activeConversation={chat.activeConversation}
+          loadingConversation={chat.loadingConversation}
+          conversationError={chat.conversationError}
+          sending={chat.sending}
+          sendError={chat.sendError}
           generations={state.generations}
-          generationsTotal={state.generationsTotal}
-          generationsLoaded={state.generationsLoaded}
-          generationsError={loadErrors.generations}
-          loadingMoreGenerations={loadingMoreGenerations}
-          onLoadMoreGenerations={() => void loadMoreGenerations()}
-          onRetryGenerations={() => {
-            void refreshAll();
+          serverOnline={serverOnline}
+          engineOnline={engineOnline}
+          settingsSummary={chatSettingsSummary}
+          onSelectConversation={chat.selectConversation}
+          onNewChat={handleNewChat}
+          onSendMessage={handleChatSend}
+          onDeleteConversation={requestDeleteConversation}
+          onRetryConversations={() => {
+            void chat.retryConversations();
           }}
-          activeJobId={state.activeJob?.id ?? null}
-          cancellingId={cancellingId}
+          onOpenImage={openLightbox}
           onCancelGeneration={requestCancelGeneration}
-          onDeleteGeneration={requestDeleteGeneration}
-          onReuseGeneration={handleReuse}
-          onCreateFirst={() => scrollToComposer(true)}
+          onAdjustInStudio={handleAdjustChatInStudio}
         />
+        ) : (
+          <>
+          <div className={styles.layout}>
+            <div className={styles.composerColumn}>
+              <Composer
+                form={form}
+                onChange={updateForm}
+                models={state.models}
+                defaultModel={state.defaultModel}
+                modelsLoaded={state.modelsLoaded}
+                modelsError={loadErrors.models}
+                modelsDir={state.modelsDir}
+                vaes={state.vaes}
+                upscalers={state.upscalers}
+                loras={state.loras}
+                embeddings={state.embeddings}
+                defaultVae={state.defaultVae}
+                defaultUpscaler={state.defaultUpscaler}
+                engineOnline={engineOnline}
+                serverOnline={serverOnline}
+                activeJob={state.activeJob}
+                submitting={submitting}
+                limits={state.system?.limits ?? DEFAULT_PROFILE_LIMITS}
+                tempest={state.tempest}
+                onGenerate={handleGenerate}
+                onRefreshModels={refreshModels}
+              />
+            </div>
+
+            <div className={styles.viewerColumn} ref={viewerRef} id="viewer-panel">
+              <Viewer
+                activeJob={state.activeJob}
+                selectedImage={state.selectedImage}
+                cancelling={cancelling}
+                canUpscale={
+                  serverOnline && engineOnline && !state.activeJob && state.upscalers.length > 0
+                }
+                upscaling={submitting}
+                onCancel={() => {
+                  if (state.activeJob) requestCancelGeneration(state.activeJob);
+                }}
+                onReuse={handleReuse}
+                onImg2Img={handleImg2Img}
+                onUpscale={handleUpscale}
+                onDelete={requestDeleteImage}
+                onOpenLightbox={openLightbox}
+                onUseExample={handleUseExample}
+              />
+            </div>
+          </div>
+
+          <Gallery
+            images={state.images}
+            imagesTotal={state.imagesTotal}
+            imagesLoaded={state.imagesLoaded}
+            imagesError={loadErrors.images}
+            loadingMoreImages={loadingMoreImages}
+            onLoadMoreImages={() => void loadMoreImages()}
+            onRetryImages={() => {
+              void refreshAll();
+            }}
+            selectedImageId={state.selectedImage?.id ?? null}
+            onSelectImage={handleSelectImage}
+            onOpenLightbox={openLightbox}
+            onDeleteImage={requestDeleteImage}
+            generations={state.generations}
+            generationsTotal={state.generationsTotal}
+            generationsLoaded={state.generationsLoaded}
+            generationsError={loadErrors.generations}
+            loadingMoreGenerations={loadingMoreGenerations}
+            onLoadMoreGenerations={() => void loadMoreGenerations()}
+            onRetryGenerations={() => {
+              void refreshAll();
+            }}
+            activeJobId={state.activeJob?.id ?? null}
+            cancellingId={cancellingId}
+            onCancelGeneration={requestCancelGeneration}
+            onDeleteGeneration={requestDeleteGeneration}
+            onReuseGeneration={handleReuse}
+            onCreateFirst={() => scrollToComposer(true)}
+          />
+      
+          </>
+        )}
       </main>
 
       <footer className={styles.footer}>

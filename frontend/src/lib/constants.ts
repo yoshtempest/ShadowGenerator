@@ -4,6 +4,8 @@ import type { GenerationStatus, ProfileLimits } from '../types';
 export const LIMITS = {
   maxPromptLength: 2000,
   maxNegativePromptLength: 2000,
+  maxChatMessageLength: 2000,
+  maxChatTitleLength: 120,
   minDimension: 256,
   maxDimension: 1536,
   dimensionStep: 8,

@@ -1,13 +1,24 @@
 import type { EngineStatus, QueueStats, SocketStatus } from '../../types';
 import { formatVram, shortDeviceName } from '../../lib/format';
-import { RefreshCwIcon, SparklesIcon } from '../Icons';
+import {
+  MessageSquareIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  SlidersIcon,
+  SparklesIcon,
+} from '../Icons';
 import styles from './Header.module.css';
+
+export type AppView = 'studio' | 'chat';
 
 interface HeaderProps {
   engine: EngineStatus | null;
   socketStatus: SocketStatus;
   queue: QueueStats;
   checking: boolean;
+  view: AppView;
+  onViewChange: (view: AppView) => void;
+  onNewChat: () => void;
   onRefresh: () => void;
 }
 
@@ -79,8 +90,17 @@ function describeStatus(
   };
 }
 
-export function Header({ engine, socketStatus, queue, checking, onRefresh }: HeaderProps) {
-  const view = describeStatus(engine, socketStatus, queue, checking);
+export function Header({
+  engine,
+  socketStatus,
+  queue,
+  checking,
+  view,
+  onViewChange,
+  onNewChat,
+  onRefresh,
+}: HeaderProps) {
+  const statusView = describeStatus(engine, socketStatus, queue, checking);
   const spinning = checking || socketStatus === 'connecting';
 
   return (
@@ -97,6 +117,37 @@ export function Header({ engine, socketStatus, queue, checking, onRefresh }: Hea
         </div>
 
         <div className={styles.actions}>
+          <nav className={styles.nav} aria-label="Modos do estúdio">
+            <button
+              type="button"
+              className={styles.navTab}
+              aria-pressed={view === 'studio'}
+              onClick={() => onViewChange('studio')}
+              title="Abrir o Estúdio de geração"
+            >
+              <SlidersIcon width={15} height={15} />
+              <span>Estúdio</span>
+            </button>
+            <button
+              type="button"
+              className={styles.navTab}
+              aria-pressed={view === 'chat'}
+              onClick={() => onViewChange('chat')}
+              title="Abrir o chat criativo com memória"
+            >
+              <MessageSquareIcon width={15} height={15} />
+              <span>Chat</span>
+            </button>
+          </nav>
+          <button
+            type="button"
+            className={styles.newChatButton}
+            onClick={onNewChat}
+            title="Começar uma nova conversa no chat"
+          >
+            <PlusIcon width={16} height={16} />
+            <span>Novo chat</span>
+          </button>
           {queue.queued > 0 && (
             <span className={styles.queueChip} title="Gerações aguardando na fila">
               {queue.queued === 1 ? '1 na fila' : `${queue.queued} na fila`}
@@ -105,16 +156,16 @@ export function Header({ engine, socketStatus, queue, checking, onRefresh }: Hea
           <button
             type="button"
             className={styles.statusButton}
-            data-tone={view.tone}
+            data-tone={statusView.tone}
             onClick={onRefresh}
             disabled={checking}
-            title={view.title}
+            title={statusView.title}
             aria-live="polite"
           >
             <span className={styles.dot} aria-hidden="true" />
             <span className={styles.statusText}>
-              <span className={styles.statusLabel}>{view.label}</span>
-              <span className={styles.statusDetail}>{view.detail}</span>
+              <span className={styles.statusLabel}>{statusView.label}</span>
+              <span className={styles.statusDetail}>{statusView.detail}</span>
             </span>
             <RefreshCwIcon
               width={16}

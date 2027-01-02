@@ -318,6 +318,80 @@ export interface UpscaleImageRequest {
   sharpen?: boolean;
 }
 
+
+export interface ChatGenerationOptions {
+  negative_prompt?: string;
+  model?: string;
+  width?: number;
+  height?: number;
+  count?: number;
+  seed?: number;
+  steps?: number;
+  cfg?: number;
+  mode?: 'txt2img' | 'img2img';
+  sampler?: string;
+  scheduler?: string;
+  clip_skip?: number;
+  style?: string;
+  vae?: string;
+  hires_fix?: boolean;
+  hires_scale?: number;
+  hires_denoise?: number;
+  hires_steps?: number;
+  hires_mode?: 'auto' | 'pixel' | 'latent';
+  detail_enhance?: 'off' | 'subtle' | 'strong';
+  sharpen?: boolean;
+  web_search?: boolean;
+  source_image_id?: string;
+  denoise?: number;
+  upscale_factor?: number;
+  upscaler?: string;
+  loras?: LoraOut[];
+}
+
+export type ChatRole = 'user' | 'assistant';
+
+export interface ChatMessageOut {
+  id: string;
+  conversation_id: string;
+  role: ChatRole;
+  content: string;
+  position: number;
+  generation_id: string | null;
+  generation: GenerationOut | null;
+  meta: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ChatConversationSummaryOut {
+  id: string;
+  title: string;
+  preview: string;
+  message_count: number;
+  current_prompt: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatConversationOut extends ChatConversationSummaryOut {
+  state: Record<string, unknown>;
+  messages: ChatMessageOut[];
+}
+
+export interface ChatConversationListOut {
+  items: ChatConversationSummaryOut[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ChatTurnOut {
+  conversation: ChatConversationOut;
+  user_message: ChatMessageOut;
+  assistant_message: ChatMessageOut;
+  generation: GenerationOut | null;
+}
+
 export interface ProgressEventData {
   id: string;
   status: GenerationStatus;

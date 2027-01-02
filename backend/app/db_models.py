@@ -97,6 +97,51 @@ class Generation(Base):
     )
 
 
+class Conversation(Base):
+    """Sessão de chat persistente com o bot local e seu contexto de cena."""
+
+    __tablename__ = "chat_conversations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    title: Mapped[str] = mapped_column(String(120), default="Novo chat")
+    preview: Mapped[str] = mapped_column(String(280), default="")
+    message_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Contexto acumulado do bot: current_prompt, previous_prompts, last_intent etc.
+    state: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+
+    messages: Mapped[list[ChatMessage]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        order_by="ChatMessage.position",
+        lazy="selectin",
+    )
+
+
+class ChatMessage(Base):
+    """Mensagem de uma conversa (usuário ou bot) e eventual geração associada."""
+
+    __tablename__ = "chat_messages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("chat_conversations.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(16), default="user")
+    content: Mapped[str] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    generation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("generations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # Metadados do turno: intent, effective_prompt, context_used, generation_error...
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")
+    generation: Mapped[Generation | None] = relationship(lazy="selectin")
+
+
 class Image(Base):
     __tablename__ = "images"
 

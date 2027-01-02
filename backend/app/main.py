@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import routes_generations, routes_images, routes_system, ws
+from app.api import routes_chat, routes_generations, routes_images, routes_system, ws
 from app.config import Settings, get_settings
 from app.engine.base import Engine
 from app.exceptions import (
@@ -118,6 +118,7 @@ def create_app(
     app.include_router(routes_system.router)
     app.include_router(routes_generations.router)
     app.include_router(routes_images.router)
+    app.include_router(routes_chat.router)
     app.include_router(ws.router)
 
     static_dir = settings.static_dir

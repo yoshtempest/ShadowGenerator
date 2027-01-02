@@ -18,6 +18,7 @@ Depois de instalado, o uso padrão é offline (sem fontes externas, CDNs ou tele
 - **Progresso em tempo real por WebSocket**, incluindo soma das etapas do Hires fix e da geração base
 - **Metadados completos e reprodutibilidade:** modelo, VAE, Clip Skip, amostrador/agendador, estilo, prompts original e final, seed efetiva, dimensões base/difusão/saída, Hires, upscaler e LoRAs — exibidos no Viewer/Lightbox, reaproveitados por **Reutilizar** e embutidos no PNG baixado (`shadowgenerator` + `parameters`)
 - **Galeria, histórico, lightbox, fila com um worker, cancelamento, exclusão e recuperação após reinício**
+- **Chat criativo local com memória persistente:** sessões de conversa salvas no SQLite, bot determinístico 100% offline que entende comandos em pt-BR (adicionar/remover/trocar detalhes, nova cena, variação, desfazer, `/contexto`, `/ajuda`) e mantém o contexto entre turnos para gerar imagens evolutivas sem repetir o prompt inteiro
 - **Catálogo dinâmico:** varredura de checkpoints (SD 1.5 e SDXL), VAEs, upscalers, LoRAs e embeddings; famílias não suportadas aparecem desabilitadas com explicação
 - **Busca web visual (Tempest-AI, opcional):** quando configurado `SHADOW_TEMPEST_API_KEY` no `.env`, permite pesquisar na web via [Tempest-AI](https://ai.buscar.app.br/docs) (SearXNG + extração + síntese visual) para descrever assuntos que o modelo local não conhece bem (ex.: `"Goku of Dragon Ball anime"`) antes ou durante a geração
 
@@ -103,6 +104,15 @@ O Vite faz proxy de `/api` e `/ws` para o backend. Acesse **http://127.0.0.1:517
 6. Ao concluir, a imagem aparece em **Sua criação** com metadados completos. Use **Baixar** (PNG com metadados embutidos), **Reutilizar**, **Ver em tela cheia** ou **Excluir**.
 7. As imagens ficam na aba **Galeria** e as gerações (inclusive canceladas ou com falha) na aba **Histórico**.
 
+### Chat criativo (memória entre mensagens)
+
+1. Clique em **Chat** no cabeçalho ou no botão **Novo chat** para iniciar uma conversa. O histórico de cada conversa fica no SQLite e sobrevive a reinícios do servidor.
+2. Descreva a cena em português (ou inglês): por exemplo, “Um guerreiro medieval com armadura dourada”. O bot traduz o vocabulário visual comum para inglês, compõe o prompt efetivo e envia a geração para a mesma fila do ComfyUI usando as configurações atuais do Estúdio (modelo, estilo, resolução, Hires etc.).
+3. Continue pedindo ajustes sem repetir a cena: “adicione um chapéu vermelho”, “remova o chapéu”, “mude o fundo para uma floresta”, “outra versão” ou “nova cena: um gato preto dormindo”. Use `/contexto` para ver o que o bot lembra, `/desfazer` para voltar uma alteração e `/ajuda` para a lista de comandos.
+4. Cada resposta do bot mostra o prompt da cena (com botão de copiar) e o cartão da geração com progresso em tempo real, cancelamento e miniaturas clicáveis para abrir no visualizador. As imagens também aparecem na Galeria.
+5. Use **Ajustar no Estúdio** para levar o prompt atual ao formulário e ajustar parâmetros, ou **Novo chat** no cabeçalho/sidebar para começar uma sessão isolada. Excluir uma conversa remove apenas o histórico do chat; imagens e gerações permanecem.
+6. Se o ComfyUI estiver offline, o bot continua respondendo e guardando o contexto; a tentativa de geração é registrada com um aviso na resposta.
+
 ### Limites e padrões (perfil conservador 6 GB VRAM / 8 GB RAM — detectado automaticamente)
 
 Em máquinas com `< 12 GB` de RAM ou `≤ 6 GB` de VRAM (ou com `SHADOW_LOW_MEMORY=1`), o backend e o frontend ativam automaticamente o **perfil `low`** (saída de alta qualidade em ≤ 1 min sem congelar o desktop), com `VAEDecodeTiled`, estimativa de tempo/memória antes de gerar e watchdog contra travamentos:
@@ -139,25 +149,25 @@ Em máquinas com `< 12 GB` de RAM ou `≤ 6 GB` de VRAM (ou com `SHADOW_LOW_MEMO
 O script executa:
 
 - Backend: `uv run ruff check app tests` e `uv run pytest -q` (testes usam um motor falso; não precisam de GPU nem do ComfyUI)
-- Frontend: `npm run typecheck` e `npm run test` (Vitest em ambiente Node para utilitários, plano de renderização, validação, metadados e reducer)
+- Frontend: `npm run typecheck` e `npm run test` (Vitest em ambiente Node para utilitários, plano de renderização, validação, metadados, reducer e helpers do chat)
 
 ## Estrutura do repositório
 
 ```text
 backend/                 API FastAPI, fila, motor ComfyUI, armazenamento e testes
   app/
-    api/                 Rotas REST e WebSocket
+    api/                 Rotas REST (incluindo chat) e WebSocket
     engine/              Contrato Engine, cliente ComfyUI e workflows versionados
-    services/            Fila, eventos, catálogo de assets, storage
+    services/            Fila, eventos, catálogo de assets, storage e chat_bot local
     quality.py           Plano de renderização (Hires/upscale/limites)
     styles.py            Presets de estilo (sufixo de prompt e negativo)
     constants.py         Limites e padrões compartilhados
   tests/
 frontend/                React + TypeScript + Vite servido pelo backend
   src/
-    components/          Header, Composer, Viewer, Gallery, Lightbox, Toasts...
-    hooks/               useStudio + reducer, useSocket, useToasts
-    lib/                 Limites, validação, form, metadados, formatação e API
+    components/          Header, Composer, Viewer, Chat, Gallery, Lightbox, Toasts...
+    hooks/               useStudio + reducer, useChat, useSocket, useToasts
+    lib/                 Limites, validação, form, chat, metadados, formatação e API
 scripts/                 setup, instalação do motor, download de modelos, execução, testes
 docs/                    Arquitetura, API e instalação
 data/                    Banco SQLite e imagens do usuário (ignorado pelo git)

@@ -8,13 +8,14 @@ O ShadowGenerator separa claramente **interface**, **orquestração** e **execu�
 ┌────────────────────────────── Navegador ──────────────────────────────┐
 │ React 19 + TypeScript + Vite                                          │
 │  App → useStudio (useReducer) ⇄ useSocket (WS + reconexão)            │
-│  Composer | Viewer | Gallery/Histórico | Lightbox | ConfirmDialog     │
+│       → useChat (sessões persistentes + bot local)                    │
+│  Composer | Viewer | Gallery/Histórico | Chat | Lightbox | Confirm    │
 │  localStorage: shadowgenerator.composer.v1                            │
 └───────────────┬───────────────────────────────┬───────────────────────┘
                 │ REST /api/* (fetch)           │ WS /ws (eventos)
                 ▼                               ▼
 ┌────────────────────────────── FastAPI ───────────────────────────────┐
-│ routes_system  routes_generations  routes_images  ws                  │
+│ routes_system routes_generations routes_images routes_chat ws          │
 │ AppState: Settings, Database, EventBus, ModelCatalog, ImageStorage,   │
 │           ComfyEngine, GenerationQueue                                │
 │                                                                       │
@@ -40,7 +41,7 @@ backend/app/
   config.py            Settings (prefixo SHADOW_), caminhos derivados
   constants.py         limites, amostradores, agendadores e padrões compartilhados
   database.py          engine async SQLAlchemy + pragmas SQLite (WAL)
-  db_models.py         Generation, Image, UTCDateTime
+  db_models.py         Generation, Image, Conversation, ChatMessage, UTCDateTime
   domain.py            GenerationStatus, ModelFamily
   quality.py           RenderPlan, Hires/upscale e limites de difusão/saída
   styles.py            presets de estilo (sufixo de prompt e negativo extra)
@@ -51,6 +52,7 @@ backend/app/
     routes_system.py   GET /api/health, GET /api/models
     routes_generations.py POST/GET/cancel/DELETE gerações
     routes_images.py   listagem, arquivo, thumbnail, download, DELETE
+    routes_chat.py     conversas persistentes, mensagens e turnos do bot local
     ws.py              /ws (eventos + heartbeat + hello)
   engine/
     base.py            contrato Engine, EngineHealth, GenerationSpec, ImageResult
@@ -62,6 +64,7 @@ backend/app/
                        CLIP skip, LoRAs, Hires fix, upscale); WORKFLOW_VERSION = sd15_txt2img@3
   services/
     events.py          EventBus em memória (fan-out por assinante)
+    chat_bot.py        bot local determinístico: contexto, comandos pt-BR/inglês e tradução visual
     models.py          ModelCatalog: checkpoints, VAEs, upscalers, LoRAs, curadoria
     generation_queue.py fila, worker, estilos, plano de render, metadata, monitor
     storage.py         ImageStorage: gravação atômica, PNG com metadata, thumbnails
@@ -98,6 +101,13 @@ queued ──► running ──► completed
 - **Excluir a última imagem de uma geração:** remove a imagem e a geração, publica `image.deleted` e `generation.deleted` com o mesmo `image_ids`.
 - **Recuperação no startup:** gerações `running` órfãs viram `failed` com explicação; gerações `queued` são reenfileiradas. No desligamento gracioso, jobs em execução são marcados como `failed`.
 
+### Chat criativo e memória entre turnos
+
+1. `POST /api/chat/conversations` cria uma sessão vazia com título padrão `Novo chat`; o título é derivado da primeira mensagem quando não informado.
+2. `POST /api/chat/conversations/{id}/messages` carrega a conversa com mensagens e gerações vinculadas, chama `process_chat_message` (100% local, sem rede) com o `Conversation.state` atual e persiste as mensagens `user` e `assistant` na mesma transação. Cada mensagem do bot guarda o prompt efetivo em `meta.effective_prompt`; a cena evolui de forma cumulativa (adicionar/remover/trocar detalhes, nova cena, variação, desfazer).
+3. Quando o bot decide gerar (`should_generate`), a rota monta um `GenerationRequest` com o prompt efetivo + opções enviadas pelo frontend, valida com `ModelCatalog.resolve` e `validate_profile_constraints` (perfil `low`/`balanced`) e enfileira via `GenerationQueue.enqueue`. O `Generation` resultante é vinculado à mensagem (`generation_id`), reutilizando fila, eventos WebSocket, armazenamento e galeria existentes.
+4. Se o ComfyUI estiver offline ou houver erro de enfileiramento, as mensagens e o contexto já persistidos são mantidos e a resposta do bot recebe uma nota de erro (`meta.generation_error`), sem perder o histórico. Ao excluir a conversa, apenas `chat_conversations`/`chat_messages` são removidas; as gerações e imagens continuam disponíveis.
+
 ### Persistência
 
 SQLite em `data/shadow.db`, modo WAL, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=NORMAL`. Datetimes são armazenados em UTC sem timezone e devolvidos cientes de UTC (`UTCDateTime`).
@@ -105,6 +115,8 @@ SQLite em `data/shadow.db`, modo WAL, `foreign_keys=ON`, `busy_timeout=5000`, `s
 **`generations`**: `id` (UUID), `status`, `mode`, `prompt` (texto final com estilo), `negative_prompt` (final), `model`, `width`, `height`, `count`, `seed` (seed base pedida; `-1` = aleatória), `steps`, `cfg`, `sampler`, `scheduler`, `progress`, `current_step`, `total_steps`, `current_image`, `error`, `params` (JSON), `created_at`, `started_at`, `completed_at`. O JSON `params` guarda `style`, `original_prompt`, `original_negative_prompt`, `clip_skip`, `vae` resolvido, parâmetros de Hires/upscale, `upscaler` resolvido, `loras` e `render_plan` (base, difusão e saída). Não foi necessária migração de esquema.
 
 **`images`**: `id` (UUID), `generation_id` (FK CASCADE), `position`, `filename`, `thumbnail_filename`, `width`, `height` (finais), `file_size`, `seed` (seed efetiva da imagem), `meta` (JSON com `prompt_id`, nome original no ComfyUI, `workflow_version`, VAE, Clip Skip, LoRAs, Hires e upscale), `created_at`. `ImageOut`/`GenerationOut` derivam o plano de renderização de `Generation.params` com fallback para gerações antigas.
+
+**`chat_conversations`**: `id` (UUID), `title`, `preview`, `message_count`, `state` (JSON com `current_prompt`, `previous_prompts`, `turn_count`, `last_intent`, `last_user_message`), `created_at`, `updated_at`. **`chat_messages`**: `id` (UUID), `conversation_id` (FK CASCADE), `role` (`user`/`assistant`), `content`, `position`, `generation_id` (FK `SET NULL`), `meta` (JSON com `intent`, `effective_prompt`, `context_used`, `prompt` e eventual `generation_error`), `created_at`. As tabelas são aditivas (criadas por `Base.metadata.create_all`) e não apagam gerações ou imagens quando uma conversa é excluída.
 
 As imagens são ordenadas por `created_at DESC, id DESC` na API e por `position` dentro da geração. A paginação da API usa `limit`/`offset`; o frontend carrega 24 imagens e 12 gerações por página, com “carregar mais”.
 
@@ -153,24 +165,29 @@ frontend/src/
     format.ts             bytes, tempo, VRAM, modelo, status, CFG, estilos/VAE
     metadata.ts           itens de metadados completos para Viewer e Lightbox
     api.ts                cliente fetch tipado + ApiError + mensagens
+    chat.ts               helpers de chat (opções do composer, resumos, geração ao vivo)
     scrollLock.ts         bloqueio de scroll com contagem de referências
   hooks/
     studioReducer.ts      estado global puro (REST + eventos WS + ações)
     useStudio.ts          cargas REST, resync, submit, cancelar, excluir, toasts
+    useChat.ts            sessões, mensagens, criação automática de conversa e envio
     useSocket.ts          WebSocket com reconexão exponencial (1–15 s)
     useToasts.ts          lista de toasts com auto-dismissão
   components/
-    Header/               marca, status do motor/socket/fila, atualizar
+    Header/               marca, navegação Estúdio/Chat, Novo chat, status do motor/fila
     EngineBanner/         avisos de motor offline, servidor offline, sem modelo
     Composer/             modelo/estilo, exemplos, construtor de prompt, resoluções,
                           qualidade, LoRAs, Hires/VAE/amostragem no avançado
     Viewer/               progresso ao vivo com passos totais, imagem e metadados
+    Chat/                 conversas persistentes, bolhas, prompt efetivo, cartões de geração
     Gallery/              abas Galeria/Histórico, miniaturas, paginação
     Lightbox/             visualização em tela cheia, teclado, foco preso
     ConfirmDialog/        confirmação acessível (alertdialog), foco preso
     Toasts/               notificações aria-live
     Icons.tsx             ícones SVG inline (sem dependências externas)
 ```
+
+- O chat usa `useChat` separado do reducer principal: carrega `/api/chat/conversations`, cria conversa automaticamente ao enviar a primeira mensagem de um “Novo chat”, atualiza a lista lateral e resolve o estado ao vivo de cada geração vinculada a partir de `state.generations` (WS) com fallback para o snapshot `ChatMessage.generation`. O envio usa as opções atuais do `ComposerForm` convertidas por `chatOptionsFromRequest`; o bot local não exige prompt manual no composer. O botão **Novo chat** fica no cabeçalho e na área do chat, e a exclusão de conversa pede confirmação sem remover imagens da galeria.
 
 ### Estado e sincronização
 

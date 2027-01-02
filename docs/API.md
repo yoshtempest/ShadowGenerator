@@ -10,6 +10,7 @@ Base local padrão: `http://127.0.0.1:8000`
 | Código | Significado típico |
 | --- | --- |
 | `200` | Consulta, cancelamento ou remoção bem-sucedidos (cancelamento retorna `GenerationOut`) |
+| `201` | Conversa/mensagem do chat criada (`/api/chat/...`) |
 | `202` | Geração aceita na fila (`POST /api/generations`) |
 | `204` | Exclusão bem-sucedida (sem corpo) |
 | `404` | Geração/imagem não encontrada ou arquivo ausente no disco |
@@ -426,6 +427,107 @@ curl -s -X POST http://127.0.0.1:8000/api/images/<id>/upscale \
 - Remove a imagem e seus arquivos. Se for a **última imagem** da geração, remove também a geração e publica `image.deleted` seguido de `generation.deleted` com o mesmo `image_ids`.
 - Se a geração tiver outras imagens, mantém a geração e publica `image.deleted` seguido de `generation.updated`.
 - `409` se a geração estiver ativa; `404` se a imagem não existir.
+
+## Chat criativo
+
+O chat criativo é **100% local e determinístico** (sem LLM externo obrigatório). Cada conversa persiste no SQLite (`chat_conversations` e `chat_messages`) e mantém o contexto em `Conversation.state` (`current_prompt`, `previous_prompts`, `turn_count`, `last_intent`, `last_user_message`). Os turnos podem reutilizar a fila normal de gerações e todas as validações de perfil/limites, registrando o prompt efetivo em `Generation.original_prompt`/`Image.original_prompt` e o texto do usuário na mensagem.
+
+Comandos e intenções reconhecidos em pt-BR (e termos equivalentes em inglês):
+
+- `adicione ...`, `remova ...`, `mude o fundo para ...` e variações: evoluem a cena acumulando o contexto anterior;
+- `nova cena: ...` (ou `nova cena` para limpar o contexto): começa uma descrição independente;
+- `outra versão` / `regenere`: repete a cena com seed aleatória (`seed: -1`);
+- `/desfazer`: restaura o prompt anterior;
+- `/contexto` e `/ajuda`: mostram o contexto atual e os comandos disponíveis.
+
+Limites: mensagem com 1–2.000 caracteres (espaços colapsados) e título com até 120 caracteres. A mensagem do bot e o vínculo com a geração ficam em `ChatMessage` (`role: user|assistant`, `generation_id`, `meta.intent`, `meta.effective_prompt`, `meta.context_used`). Se o ComfyUI estiver offline, o histórico e o contexto continuam sendo salvos e a resposta do bot informa que a geração não pôde ser iniciada.
+
+| Método e rota | Descrição |
+| --- | --- |
+| `GET /api/chat/conversations?limit=30&offset=0` | Lista conversas por `updated_at` decrescente (`{"items", "total", "limit", "offset"}`; `limit` 1–100) |
+| `POST /api/chat/conversations` → `201` | Cria uma conversa vazia; corpo opcional `{"title": "..."}` (padrão `"Novo chat"`) |
+| `GET /api/chat/conversations/{conversation_id}` | Detalhe com `state`, `messages` em ordem de `position` e snapshots de `GenerationOut` vinculados |
+| `POST /api/chat/conversations/{conversation_id}/messages` → `201` | Processa a mensagem, salva as duas mensagens e enfileira a geração quando aplicável |
+| `DELETE /api/chat/conversations/{conversation_id}` → `204` | Remove a conversa e suas mensagens (em cascata); gerações e imagens da galeria permanecem |
+
+### `POST /api/chat/conversations/{conversation_id}/messages`
+
+Corpo: `message` (obrigatório) e `generation` opcional com os mesmos campos de geração (`negative_prompt`, `model`, `width`, `height`, `count`, `seed`, `steps`, `cfg`, `sampler`, `scheduler`, `style`, `vae`, `hires_*`, `detail_enhance`, `sharpen`, `upscale_factor`, `loras` etc.; `prompt` não é enviado — o bot compõe o prompt efetivo). A rota valida as opções com as mesmas regras de `POST /api/generations`, inclusive limites do perfil `low`. Em caso de prompt vazio, parâmetro fora dos limites ou modelo inválido, retorna `422` sem gravar mensagens.
+
+```bash
+# 1. Criar conversa
+CONV=$(curl -s -X POST http://127.0.0.1:8000/api/chat/conversations \
+  -H 'Content-Type: application/json' -d '{}' | jq -r .id)
+
+# 2. Primeira cena (com configurações de geração)
+curl -s -X POST "http://127.0.0.1:8000/api/chat/conversations/$CONV/messages" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "message": "Um guerreiro medieval com armadura dourada",
+    "generation": {"width": 512, "height": 512, "steps": 20, "cfg": 7, "hires_fix": true, "hires_steps": 12}
+  }'
+
+# 3. Ajuste incremental — o bot lembra da cena anterior
+curl -s -X POST "http://127.0.0.1:8000/api/chat/conversations/$CONV/messages" \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "adicione um chapéu vermelho", "generation": {"width": 512, "height": 512, "steps": 20}}'
+
+# 4. Consultar/retomar
+curl -s "http://127.0.0.1:8000/api/chat/conversations/$CONV"
+```
+
+Resposta de um turno (`ChatTurnOut`):
+
+```json
+{
+  "conversation": {
+    "id": "...",
+    "title": "Um guerreiro medieval com armadura dourada",
+    "preview": "Atualizei a cena com o que você pediu e enviei para a fila.",
+    "message_count": 4,
+    "current_prompt": "a medieval warrior with golden armor, wearing a red hat",
+    "created_at": "2026-12-30T01:30:00Z",
+    "updated_at": "2026-12-30T01:31:00Z",
+    "state": {
+      "current_prompt": "a medieval warrior with golden armor, wearing a red hat",
+      "previous_prompts": ["a medieval warrior with golden armor"],
+      "turn_count": 2,
+      "last_intent": "add",
+      "last_user_message": "adicione um chapéu vermelho"
+    },
+    "messages": [
+      {
+        "id": "...",
+        "conversation_id": "...",
+        "role": "user",
+        "content": "Um guerreiro medieval com armadura dourada",
+        "position": 0,
+        "generation_id": null,
+        "generation": null,
+        "meta": {"intent": "new_scene", "effective_prompt": "a medieval warrior with golden armor"},
+        "created_at": "2026-12-30T01:30:00Z"
+      }
+    ]
+  },
+  "user_message": {"id": "...", "role": "user", "...": "..."},
+  "assistant_message": {
+    "id": "...",
+    "role": "assistant",
+    "content": "Atualizei a cena ...",
+    "generation_id": "01154010-...",
+    "generation": {"id": "01154010-...", "status": "queued", "...": "..."},
+    "meta": {
+      "intent": "add",
+      "effective_prompt": "a medieval warrior with golden armor, wearing a red hat",
+      "context_used": true,
+      "prompt": "a medieval warrior with golden armor, wearing a red hat"
+    }
+  },
+  "generation": {"id": "01154010-...", "status": "queued", "original_prompt": "a medieval warrior with golden armor, wearing a red hat"}
+}
+```
+
+O progresso e as imagens do turno chegam pelos mesmos eventos `generation.created`, `generation.progress`, `generation.stage`, `generation.updated` e `image.created` do WebSocket. O frontend resolve o estado ao vivo pelo `generation_id` da mensagem.
 
 ## WebSocket
 

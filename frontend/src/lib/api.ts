@@ -1,4 +1,8 @@
 import type {
+  ChatConversationListOut,
+  ChatConversationOut,
+  ChatGenerationOptions,
+  ChatTurnOut,
   GenerationListOut,
   GenerationOut,
   GenerationRequest,
@@ -139,6 +143,47 @@ export function researchPrompt(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+
+export function listChatConversations(
+  limit = 30,
+  offset = 0,
+): Promise<ChatConversationListOut> {
+  return request<ChatConversationListOut>(
+    `/api/chat/conversations?limit=${limit}&offset=${offset}`,
+  );
+}
+
+export function createChatConversation(title?: string): Promise<ChatConversationOut> {
+  return request<ChatConversationOut>('/api/chat/conversations', {
+    method: 'POST',
+    body: JSON.stringify(title ? { title } : {}),
+  });
+}
+
+export function getChatConversation(id: string): Promise<ChatConversationOut> {
+  return request<ChatConversationOut>(`/api/chat/conversations/${encodeURIComponent(id)}`);
+}
+
+export function deleteChatConversation(id: string): Promise<void> {
+  return request<void>(`/api/chat/conversations/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function sendChatMessage(
+  conversationId: string,
+  message: string,
+  generation?: ChatGenerationOptions,
+): Promise<ChatTurnOut> {
+  return request<ChatTurnOut>(
+    `/api/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ message, ...(generation ? { generation } : {}) }),
+    },
+  );
 }
 
 export function errorMessage(error: unknown): string {

@@ -246,6 +246,15 @@ export function ArrowUpIcon(props: IconProps) {
   );
 }
 
+export function MessageSquareIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4.5 5.5h15a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H10l-4.2 3.2a.6.6 0 0 1-1-.5V16H4.5A1.5 1.5 0 0 1 3 14.5V7a1.5 1.5 0 0 1 1.5-1.5Z" />
+      <path d="M7.5 9.2h9M7.5 12.2h6" />
+    </Svg>
+  );
+}
+
 export function FolderIcon(props: IconProps) {
   return (
     <Svg {...props}>

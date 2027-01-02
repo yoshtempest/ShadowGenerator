@@ -62,6 +62,7 @@ export interface StudioController {
   loadMoreImages: () => Promise<void>;
   loadMoreGenerations: () => Promise<void>;
   submitGeneration: (payload: GenerationRequest) => Promise<GenerationOut | null>;
+  registerGeneration: (generation: GenerationOut) => void;
   upscaleImageById: (id: string, payload?: UpscaleImageRequest) => Promise<GenerationOut | null>;
   cancelGeneration: (id: string) => Promise<boolean>;
   deleteImageById: (id: string) => Promise<boolean>;
@@ -364,6 +365,13 @@ export function useStudio(): StudioController {
     [applyGenerationFromServer, notify, refreshHealth],
   );
 
+  const registerGeneration = useCallback(
+    (generation: GenerationOut): void => {
+      applyGenerationFromServer(generation, { notifyFinish: false });
+    },
+    [applyGenerationFromServer],
+  );
+
   const upscaleImageById = useCallback(
     async (id: string, payload: UpscaleImageRequest = {}): Promise<GenerationOut | null> => {
       setSubmitting(true);
@@ -487,6 +495,7 @@ export function useStudio(): StudioController {
     loadMoreImages,
     loadMoreGenerations,
     submitGeneration,
+    registerGeneration,
     upscaleImageById,
     cancelGeneration: cancelGenerationById,
     deleteImageById,
